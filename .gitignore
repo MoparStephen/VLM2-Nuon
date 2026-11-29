@@ -1,0 +1,24 @@
+# Produced locally from your own BIOS dump - never commit
+extract/
+*.nic*
+*.mic*
+vlm2run.cof
+shim/vlm2run.cof
+NUON*.VLM
+pvd.bin
+FlashEEPROM.bin
+
+# Build / run outputs
+release/out/
+shim/*.o
+shim/frame*.raw
+shim/disp*.raw
+shim/vlm2log.txt
+shim/testlog.txt
+shim/vlm2scale.txt
+overlays/*.code
+overlays/*.lst
+overlays/*.bin
+overlays/*.dat
+docs/effects.txt
+__pycache__/

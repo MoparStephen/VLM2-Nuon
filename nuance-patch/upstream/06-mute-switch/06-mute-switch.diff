@@ -1,0 +1,131 @@
+diff --git a/README.md b/README.md
+index 49382a0..869f21d 100644
+--- a/README.md
++++ b/README.md
+@@ -85,8 +85,12 @@ The Linux version can load games directly from ISO, CHD or ZIP/RAR/7z files (plu
+ ./nuance /path/to/game.zip
+ ./nuance /path/to/game.iso
+ ./nuance /path/to/NUON/nuon.run
++./nuance -mute /path/to/game.zip
+ ```
+ 
++`-mute` turns off sound output (the program still runs its audio as usual), which is
++handy for automated test runs.
++
+ Audio output uses miniaudio (bundled) which auto-detects PulseAudio or ALSA.
+ Video uses X11/GLX with GLEW (bundled source).  ZIP/RAR/7z/ISO/CHD files are mounted
+ via FUSE (mount-zip/archivemount) for instant loading without extraction.
+@@ -118,8 +122,12 @@ The Windows build can also load games directly from ISO, CHD and ZIP files
+ Nuance.exe C:\path\to\game.zip
+ Nuance.exe C:\path\to\game.iso
+ Nuance.exe C:\path\to\NUON\nuon.run
++Nuance.exe -mute C:\path\to\game.cof
+ ```
+ 
++`-mute` turns off sound output (the program still runs its audio as usual), which is
++handy for automated test runs.
++
+ You can also drag-and-drop a `.run` / `.cd` / `.cof` / `.nuon` / `.iso` / `.chd` / `.img` / `.zip`
+ onto either the control panel window, or the game window - it will go through the
+ same loader as the Load File button. The file dialog now filters by NUON-related
+diff --git a/src/NuanceMain.cpp b/src/NuanceMain.cpp
+index 0b5801d..376c88e 100644
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -1158,10 +1158,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+ 
+   //
+ 
+-  if (lpCmdLine && lpCmdLine[0] != '\0') // load via commandline
++  // Command line: [options] [file]. Options start with '-':
++  //   -mute  no sound output (the program still runs its audio as usual)
++  string fileName(lpCmdLine ? lpCmdLine : "");
++  size_t argPos = 0;
++  while ((argPos = fileName.find_first_not_of(' ', argPos)) != string::npos && fileName[argPos] == '-')
+   {
+-    string fileName(lpCmdLine);
+-    if (lpCmdLine[0] == '\"')
++    const size_t optEnd = fileName.find(' ', argPos);
++    const string option = fileName.substr(argPos, (optEnd == string::npos) ? string::npos : optEnd - argPos);
++    if (_stricmp(option.c_str(), "-mute") == 0)
++      nuonEnv.SetHostMute(true);
++    argPos = (optEnd == string::npos) ? fileName.size() : optEnd;
++  }
++  fileName = (argPos == string::npos) ? string() : fileName.substr(argPos);
++
++  if (!fileName.empty()) // load via commandline
++  {
++    if (fileName[0] == '\"')
+     {
+       size_t idx = fileName.find_last_of('\"');
+       if(idx != string::npos)
+diff --git a/src/NuanceMain_linux.cpp b/src/NuanceMain_linux.cpp
+index c27660c..4920c77 100644
+--- a/src/NuanceMain_linux.cpp
++++ b/src/NuanceMain_linux.cpp
+@@ -4,6 +4,7 @@
+ #include "basetypes.h"
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <string>
+ #include <vector>
+ #include <GL/glew.h>
+@@ -189,12 +190,21 @@ int main(int argc, char* argv[])
+   // Initialize OpenGL viewport
+   OnDisplayResize(display.clientWidth, display.clientHeight);
+ 
+-  if (argc > 1) {
+-    if (Load(argv[1]))
++  const char* romFile = nullptr;
++  for (int a = 1; a < argc; a++) {
++    if (strcmp(argv[a], "-mute") == 0)
++      nuonEnv.SetHostMute(true); // no sound output (the program still runs its audio as usual)
++    else if (!romFile)
++      romFile = argv[a];
++  }
++
++  if (romFile) {
++    if (Load(romFile))
+       load4firsttime = false;
+   } else {
+-    printf("Usage: nuance <rom_file>\n");
++    printf("Usage: nuance [-mute] <rom_file>\n");
+     printf("  Supported formats: .run, .cd, .nuon, .cof, .iso, .img, .zip, .7z, .chd\n");
++    printf("  -mute  no sound output\n");
+   }
+ 
+   nuonEnv.videoDisplayCycleCount = 0;
+diff --git a/src/NuonEnvironment.cpp b/src/NuonEnvironment.cpp
+index e56ab43..09b4918 100644
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -76,7 +76,7 @@ extern VidDisplay structMainDisplay;
+     {
+       const uint32 ringStart = r % ringSize;
+       const uint32 firstChunk = (ringStart + toCopy <= ringSize) ? toCopy : (ringSize - ringStart);
+-      if(nuonEnv->audioMuted.load(std::memory_order_relaxed))
++      if(nuonEnv->audioMuted.load(std::memory_order_relaxed) || nuonEnv->hostMuted.load(std::memory_order_relaxed))
+         memset(pOutput, 0, toCopy); // still drain the ring, but emit silence
+       else
+       {
+diff --git a/src/NuonEnvironment.h b/src/NuonEnvironment.h
+index 657e85b..cac69b5 100644
+--- a/src/NuonEnvironment.h
++++ b/src/NuonEnvironment.h
+@@ -110,6 +110,7 @@ public:
+   void InitAudio();
+   void CloseAudio();
+   void MuteAudio(const bool mute);
++  void SetHostMute(const bool mute) { hostMuted.store(mute, std::memory_order_relaxed); } // -mute switch
+   void StopAudio();
+   void RestartAudio();
+   void SetAudioVolume(uint32 volume);
+@@ -288,6 +289,7 @@ private:
+   ma_device* audioDevice;
+   uint32 audioDeviceRate;       // sample rate the device was last initialized at (0 if no device)
+   std::atomic<bool> audioMuted; // read by audio thread, written by main thread
++  std::atomic<bool> hostMuted{false}; // -mute command line switch: silence the host output, whatever the program does
+   float audioVolume;            // 0.0..1.0
+ 
+   // SPSC ring of pre-byte-swapped audio bytes. Producer = main loop (push one Nuon period at a time)

@@ -1,0 +1,275 @@
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -1,4 +1,5 @@
+ #include "basetypes.h"
++#include "liveaudio.h"
+ 
+ #include <cstdio>
+ #include <string>
+@@ -1247,6 +1251,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+           IncrementVideoFieldCounter();
+           nuonEnv.TriggerVideoInterrupt();
+           nuonEnv.trigger_render_video = true;
++          LiveAudio_Poll();   // live audio injection mailbox (liveaudio.h)
+ 
+           // check if the vsync that has passed allows the MPE3 now to continue (if it was blocked by VidSync)
+           const uint32 fieldCounter = SwapBytes(*((uint32*)&nuonEnv.systemBusDRAM[VIDEO_FIELD_COUNTER_ADDRESS & SYSTEM_BUS_VALID_MEMORY_MASK]));
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "GLWindow.h"
+ #include "audio.h"
++#include "liveaudio.h"
+ #include "Bios.h"
+ #include "file.h"
+ #include "mpe.h"
+@@ -142,6 +143,9 @@ void NuonEnvironment::ResetForReload()
+ {
+   // Drop audio device, the new game's BIOS calls will lazily re-create it
+   CloseAudio();
++  // Stop live audio capture; the next program asks again through the mailbox
++  LiveAudio_Stop();
++  systemBusDRAM[LIVEAUDIO_MAILBOX & SYSTEM_BUS_VALID_MEMORY_MASK] = 0;
+ 
+   // see Init()
+   pNuonAudioBuffer = nullptr;
+@@ -543,6 +547,7 @@ NuonEnvironment::~NuonEnvironment()
+ 
+   //Close stream and shut down audio library
+   CloseAudio();
++  LiveAudio_Stop();
+ 
+   //Free up string memory
+   delete[] dvdBase;
+@@ -736,6 +741,10 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+   fprintf_s(configFile, "%s\n\n", compilerOptions.bDumpBlocks ? "Enabled" : "Disabled");
+ #endif
+ 
++  fprintf_s(configFile, "[LiveAudio]\n");
++  fprintf_s(configFile, "%s\n\n", LiveAudio_GetMode() == LiveAudioMode::Loopback ? "Loopback" :
++                                   LiveAudio_GetMode() == LiveAudioMode::Capture ? "Capture" : "Disabled");
++
+   fprintf_s(configFile, "[CompilerDeadCodeElimination]\n");
+   fprintf_s(configFile, "%s\n\n", compilerOptions.bDeadCodeElimination ? "Enabled" : "Disabled");
+ 
+@@ -897,6 +906,13 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
+           compilerOptions.bDumpBlocks = !_stricmp(line,"Enabled");
+         }
+ #endif
++        else if(_strnicmp(&line[1],"LiveAudio]",sizeof("LiveAudio]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line,0,1024);
++          LiveAudio_SetMode(!_stricmp(line,"Capture") ? LiveAudioMode::Capture :
++                            !_stricmp(line,"Disabled") ? LiveAudioMode::Disabled : LiveAudioMode::Loopback);
++        }
+         else if(_strnicmp(&line[1],"CompilerDeadCodeElimination]",sizeof("CompilerDeadCodeElimination]")) == 0)
+         {
+           tokenType = ReadConfigLine(configFile,line);
+--- /dev/null
++++ b/src/liveaudio.cpp
+@@ -0,0 +1,144 @@
++// Live audio injection (see liveaudio.h).
++#include "basetypes.h"
++#include "liveaudio.h"
++#include "NuonEnvironment.h"
++#include "NuonMemoryMap.h"
++#include "miniaudio.h"
++#include <atomic>
++#include <cstring>
++
++extern NuonEnvironment nuonEnv;
++
++static LiveAudioMode g_mode = LiveAudioMode::Loopback;
++static ma_device *g_device = nullptr;
++static bool g_failed = false;            // don't retry every field after a failed open
++static uint32 g_ringFrames = 0;          // as the app set it when capture started
++static std::atomic<uint32> g_written{0};
++
++static inline uint8 *Mem(uint32 addr)
++{
++  return &nuonEnv.systemBusDRAM[addr & SYSTEM_BUS_VALID_MEMORY_MASK];
++}
++static inline uint32 Rd32(uint32 addr)
++{
++  const uint8 *p = Mem(addr);
++  return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
++}
++static inline void Wr32(uint32 addr, uint32 v)
++{
++  uint8 *p = Mem(addr);
++  p[0] = (uint8)(v >> 24); p[1] = (uint8)(v >> 16); p[2] = (uint8)(v >> 8); p[3] = (uint8)v;
++}
++
++// Capture thread: copy frames into the NUON ring, then publish the write count.
++static void LiveAudioCallback(ma_device *, void *, const void *pInput, ma_uint32 frameCount)
++{
++  if (!pInput || !g_ringFrames)
++    return;
++  const int16 *in = (const int16 *)pInput;
++  uint32 w = g_written.load(std::memory_order_relaxed);
++  uint8 *ring = Mem(LIVEAUDIO_MAILBOX + LIVEAUDIO_RING_OFS);
++  const uint32 mask = g_ringFrames - 1;
++  for (ma_uint32 i = 0; i < frameCount; i++, w++)
++  {
++    uint8 *f = ring + (size_t)(w & mask) * 4;
++    const uint16 l = (uint16)in[2 * i], r = (uint16)in[2 * i + 1];
++    f[0] = (uint8)(l >> 8); f[1] = (uint8)l; f[2] = (uint8)(r >> 8); f[3] = (uint8)r;
++  }
++  g_written.store(w, std::memory_order_release);
++  Wr32(LIVEAUDIO_MAILBOX + 0x0C, w);
++}
++
++void LiveAudio_SetMode(LiveAudioMode mode)
++{
++  if (mode != g_mode)
++  {
++    LiveAudio_Stop();
++    g_failed = false;
++  }
++  g_mode = mode;
++}
++
++LiveAudioMode LiveAudio_GetMode()
++{
++  return g_mode;
++}
++
++void LiveAudio_Stop()
++{
++  if (g_device)
++  {
++    ma_device_uninit(g_device);           // joins the capture thread
++    delete g_device;
++    g_device = nullptr;
++  }
++  g_ringFrames = 0;
++  g_failed = false;
++}
++
++static bool Start()
++{
++  const uint32 frames = Rd32(LIVEAUDIO_MAILBOX + 0x08);
++  if (frames < 256 || frames > 65536 || (frames & (frames - 1)))
++    return false;
++
++  ma_device_config cfg = ma_device_config_init(g_mode == LiveAudioMode::Loopback ? ma_device_type_loopback : ma_device_type_capture);
++  cfg.capture.format   = ma_format_s16;
++  cfg.capture.channels = 2;
++  cfg.sampleRate       = 0;               // the device's own rate (the app adapts)
++  cfg.dataCallback     = LiveAudioCallback;
++
++  ma_backend backends[] = { ma_backend_wasapi };   // loopback is WASAPI-only on Windows
++  ma_device *dev = new ma_device;
++  ma_result res = (g_mode == LiveAudioMode::Loopback)
++                ? ma_device_init_ex(backends, 1, NULL, &cfg, dev)
++                : ma_device_init(NULL, &cfg, dev);
++  if (res != MA_SUCCESS)
++  {
++    delete dev;
++    return false;
++  }
++
++  g_ringFrames = frames;
++  g_written.store(0, std::memory_order_relaxed);
++  std::memset(Mem(LIVEAUDIO_MAILBOX + LIVEAUDIO_RING_OFS), 0, (size_t)frames * 4);
++  Wr32(LIVEAUDIO_MAILBOX + 0x0C, 0);
++  Wr32(LIVEAUDIO_MAILBOX + 0x10, dev->sampleRate);
++  Wr32(LIVEAUDIO_MAILBOX + 0x18, (uint32)g_mode);
++
++  if (ma_device_start(dev) != MA_SUCCESS)
++  {
++    ma_device_uninit(dev);
++    delete dev;
++    g_ringFrames = 0;
++    return false;
++  }
++  g_device = dev;
++  return true;
++}
++
++void LiveAudio_Poll()
++{
++  const bool requested = Rd32(LIVEAUDIO_MAILBOX) == LIVEAUDIO_MAGIC;
++  if (!requested)
++  {
++    if (g_device)
++      LiveAudio_Stop();
++    g_failed = false;
++    return;
++  }
++  Wr32(LIVEAUDIO_MAILBOX + 0x1C, LIVEAUDIO_FEATURES);
++  if (g_mode == LiveAudioMode::Disabled)
++  {
++    Wr32(LIVEAUDIO_MAILBOX + 0x14, 3);
++    return;
++  }
++  if (!g_device && !g_failed)
++  {
++    g_failed = !Start();
++    if (nuonEnv.debugLogFile)
++      fprintf(nuonEnv.debugLogFile, "LiveAudio: %s (%s)\n", g_failed ? "failed to open" : "started",
++              g_mode == LiveAudioMode::Loopback ? "loopback" : "capture");
++  }
++  Wr32(LIVEAUDIO_MAILBOX + 0x14, g_device ? 1 : (g_failed ? 2 : 0));
++}
+--- /dev/null
++++ b/src/liveaudio.h
+@@ -0,0 +1,36 @@
++#ifndef _LIVEAUDIO_H
++#define _LIVEAUDIO_H
++
++// Live audio injection: host audio (WASAPI loopback of what the PC is playing, or
++// a capture device) streamed into a ring buffer in NUON system RAM, for apps such
++// as the VLM-2 runner that want a live audio source.
++//
++// Mailbox at LIVEAUDIO_MAILBOX (NUON address, big-endian longs):
++//   +0x00 magic 'VLMA'        written by the app to request audio
++//   +0x04 version (1)         app
++//   +0x08 ring frames N       app, power of two, 256..65536
++//   +0x0C write count         host: total frames written (monotonic, wraps at 2^32)
++//   +0x10 sample rate         host: rate of the frames in the ring
++//   +0x14 state               host: 0 idle, 1 running, 2 failed, 3 disabled in nuance.cfg
++//   +0x18 source              host: 1 loopback, 2 capture device
++//   +0x1C host features       host, written while the magic is present (even if disabled):
++//                             bit 0 = video channels honour the DMA-flags row stride
++//   +0x40 ring                N frames of big-endian int16 L, R
++//
++// Configure with [LiveAudio] Loopback / Capture / Disabled in nuance.cfg.
++
++#include "basetypes.h"
++
++#define LIVEAUDIO_MAILBOX   0x80700000u
++#define LIVEAUDIO_MAGIC     0x564C4D41u   // 'VLMA'
++#define LIVEAUDIO_RING_OFS  0x40u
++#define LIVEAUDIO_FEATURES  0x00000001u   // bit 0: DMA-flags stride fix in video.cpp
++
++enum class LiveAudioMode { Disabled = 0, Loopback = 1, Capture = 2 };
++
++void LiveAudio_SetMode(LiveAudioMode mode);
++LiveAudioMode LiveAudio_GetMode();
++void LiveAudio_Poll();     // call once per video field: starts/stops capture as the app requests
++void LiveAudio_Stop();     // stop capture (program reload / exit)
++
++#endif
+--- a/Nuance.vcxproj
++++ b/Nuance.vcxproj
+@@ -252,6 +252,7 @@
+     <ClCompile Include="third_party\libchdr\deps\zstd-1.5.7\zstddeclib.c" />
+     <ClCompile Include="src\archive.cpp">
+     </ClCompile>
++    <ClCompile Include="src\liveaudio.cpp" />
+     <ClCompile Include="src\audio.cpp">
+     </ClCompile>
+     <ClCompile Include="src\bdma_type12.cpp" />
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -79,6 +79,7 @@ endif()
+ set(NUANCE_SOURCES
+     src/archive.cpp
+     src/audio.cpp
++    src/liveaudio.cpp
+     src/bdma_type12.cpp
+     src/bdma_type5.cpp
+     src/bdma_type8.cpp

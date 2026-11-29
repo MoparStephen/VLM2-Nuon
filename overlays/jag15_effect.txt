@@ -1,0 +1,60 @@
+# Jaguar VLM preset 1-5: two rings of pixels in the delay-line slots, over the stock
+# (blending) feedback with a short fade. Effect 155.
+# Used with: mkvlm.py build ... --add-overlay overlays/alpha.bin overlays/alpha.dat 201005c0
+#                              --add-effect overlays/jag15_effect.txt
+# (No overlay of its own besides alpha. Earlier versions ran it over the sharp feedback,
+#  overlay 12, and a subtractive variant, overlay 13: the stock feedback with this short
+#  fade looked better than either. See NOTES.md, "Point detail: short fades".)
+#
+# The Jaguar original (vlmpc --dump-preset 1 5): slot 0 DVF (zoom 1.33 and intensity -34
+# per Jaguar frame, nearest-neighbour), slots 2 and 3 two rings (alpha sub-mode 9, 8-way
+# symmetry 0xff) that are also the two delay-line slots: every frame the line stores the
+# ring and redraws 15 older copies (ages 2..30 frames), each aged by every redraw
+# (radius += [0x40]>>3, CRY colour += [0xD8]/[0xDC]).  1-5 runs at 30 fps on the Jaguar
+# (VLM_PC data/deepdive), so one VLM-2 frame = 1.5 Jaguar frames; a copy is redrawn every
+# other Jaguar frame, so it ages 0.75 redraws per VLM-2 frame.  Units: Jaguar pixels x
+# 0.46 (x) / 0.42 (y); the ring's radius in Jaguar pixels is its value x 0.5.
+#
+# R0  stock feedback (overlay 5, tag 0010.0005: block 0 only, which the feedback needs;
+#     blocks 1/2 stay unloaded so the rings' history at 0x201003c0 persists; the stock
+#     record's 0030 would load block 1 over it).
+#     zoom 1.33^1.5 = 1.53 (beta.c: the blitter steps 0.754 source pixels per pixel).
+#     The Jaguar fades by subtracting intensity (-51 per VLM-2 frame: a dot is gone in 5
+#     frames); the feedback overlay multiplies, so a short decay stands in: 0x1c00
+#     (x0.44), towards Y = 0 rather than black (16), so a dot drops below black after
+#     about 3 frames.
+copyrec 62 1 2=0 3=0 4=00018800 5=00018800 6=00000000 7=1c000000 11=00808000 15=00100005
+# R1  ring A (slot 2): 5 points, y:x frequencies 2:1, dots 1 + bass, history buffer 0,
+#     9 copies 2 frames apart, shrinking 2.9 px per frame, colour stepping per frame
+#     [0] pts-1 [1] Rx|Ry [2] mul1|mul2 [3] colour c|r [4] copies|spacing|buf|growth
+#     [5] colour step [6] wobble Ax|Ay [7] cx|cy [8] W|H [9] dot [10] mode [11] sym
+#     [12] phase [13] x phase offset [14] wobble phases
+rec 0001000b  4 000c000b 00020001 181c7ed0 0920fd1a 0c750d68 0014000c 0058003c 00b00078 1 a ff 0 00678e00 4906f6c4
+# R2  ring B (slot 3): 11 points, 1:1 (an ellipse), single pixels, buffer 1, 9 copies
+#     2 frames apart, growing 2.5 px per frame (the expanding echoes)
+#     Colours: the Jaguar's c, r (16.16, folded at bit 16, period 32) are >> 5 here (16-bit,
+#     period 0x10000); steps per redraw x 0.75 per frame: A dc 0x21380 -> 0x0c75,
+#     dr 0x23c00 -> 0x0d68; B dc -0xa6760 -> 0xc194, dr 0x39380 -> 0x1575
+rec 0001000b  a 00060006 00010001 00d0fd28 09210280 c1941575 000e000a 0058003c 00b00078 1 a ff 0 00255c00 64a85813
+
+# program (dest = record*16 + word; mode 3 = high 16 bits, 1 = low)
+copyop 62 0                            # analysis config
+op 00000009 00000180 00000000 0003001e # R1 wobble px += 0x180 (Jaguar osc 5: 0x100 per frame x 1.5)
+op 00000009 0000016d 00000000 0001001e # R1 wobble py += 0x16d (osc 8)
+op 00000009 00000180 00000000 0003002e # R2 wobble px += 0x180 (osc 5)
+op 00000009 00000150 00000000 0001002e # R2 wobble py += 0x150 (osc 6)
+op 00000005 000b6000 00000000 0000001c # R1 phase += 0xb6000 (A spins: its phase is a ramp, 1.1 s per turn)
+op 00000806 00010000 00040000 0000002c # R2 phase += 0x10000 + overall env * 0x40000 >> 14
+op 00000007 00400000 00800000 0000001d # R1 x phase offset = 0x400000 + bass * 0x800000 >> 14 (A morphs on bass)
+op 00000005 00008000 00000000 0000002d # R2 x phase offset += 0x8000 (B's ellipse turns over)
+op 00000007 0000000c 0000000a 00030011 # R1 Rx = 12 + bass * 10 >> 14 (envelope 0 drives the radius)
+op 00000007 0000000b 00000009 00010011 # R1 Ry = 11 + bass * 9 >> 14
+op 00000007 00000006 00000004 00030021 # R2 Rx = 6 + bass * 4 >> 14
+op 00000007 00000006 00000004 00010021 # R2 Ry
+op 00000007 00000001 00000001 00000019 # R1 dot size = 1 + bass >> 14 (the Jaguar's 2x2 is about 1 pixel here)
+op 0002000a 00002000 00018800 00000004 # R0 zoomX = 1.53 + stickX * 0x2000 >> 6 (+-0.25)
+op 0002000a 00002000 00018800 00000005 # R0 zoomY
+op 0003000a 00000100 00000280 00010024 # R2 echo growth = 0x280 + stickY * 0x100 >> 6 (echoes spread / gather)
+op 00000a0c 00001c00 fffff000 00030007 # R0 decay.hi = 0x1c00, dipping on beat B (trails cut short)
+
+flags 0d                               # Fast, Ambient, MultiColor

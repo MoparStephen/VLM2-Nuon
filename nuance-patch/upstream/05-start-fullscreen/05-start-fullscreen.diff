@@ -1,0 +1,77 @@
+diff --git a/nuance.cfg b/nuance.cfg
+index e08e71b..0b38193 100644
+--- a/nuance.cfg
++++ b/nuance.cfg
+@@ -38,6 +38,10 @@ Enabled
+ [UseCRTshader]
+ Enabled
+ 
++;Go fullscreen when a program is given on the command line (F1 toggles fullscreen at any time)
++[StartFullscreen]
++Enabled
++
+ ;Available bindings are DPAD_[UP,DOWN,LEFT,RIGHT], CPAD_[UP,DOWN,LEFT,RIGHT], A, L, R, NUON, and START.
+ ;Bindings can be set to KEY_<vkey_num>_0, JOYBUT_<num>_0, JOYAXIS_<axisnum>_[0,1], and JOYPOV_<POVNUM>_[0,1,2,3]
+ ;See win32 documentation for VKEY definitions. Regular character/number vkey values are the same as their uppercase ASCII values.
+diff --git a/src/NuanceMain.cpp b/src/NuanceMain.cpp
+index 365631d..95c791f 100644
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -1167,7 +1167,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+     Load(fileName.c_str());
+     load4firsttime = false;
+ 
+-    if (!nuonEnv.debugLogFile) // dont want fullscreen when programming
++    if (nuonEnv.bStartFullscreen && !nuonEnv.debugLogFile) // dont want fullscreen when programming
+       display.ToggleFullscreen();
+   }
+   else if(nuonEnv.bAutomaticLoadPopup && Load()) // load via file open popup on start
+diff --git a/src/NuonEnvironment.cpp b/src/NuonEnvironment.cpp
+index afaab8d..e56ab43 100644
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -486,6 +486,8 @@ void NuonEnvironment::Init()
+ 
+   bUseCRTshader = true;
+ 
++  bStartFullscreen = true;
++
+   trigger_render_video = false;
+ 
+   timer_rate[0] = -1;
+@@ -835,6 +837,9 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+   fprintf_s(configFile, "[UseCRTshader]\n");
+   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
+ 
++  fprintf_s(configFile, "[StartFullscreen]\n");
++  fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
++
+   if (debugLogFileName)
+   {
+     fprintf_s(configFile, "[DebugLogFile]\n");
+@@ -1006,6 +1011,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
+           tokenType = ReadConfigLine(configFile,line);
+           bUseCRTshader = !_stricmp(line,"Enabled");
+         }
++        else if(_strnicmp(&line[1],"StartFullscreen]",sizeof("StartFullscreen]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line, 0, 1024);
++          bStartFullscreen = !_stricmp(line,"Enabled");
++        }
+         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
+         {
+           tokenType = ReadConfigLine(configFile,line);
+diff --git a/src/NuonEnvironment.h b/src/NuonEnvironment.h
+index 17f9b5a..657e85b 100644
+--- a/src/NuonEnvironment.h
++++ b/src/NuonEnvironment.h
+@@ -252,6 +252,8 @@ public:
+ 
+   bool bUseCRTshader;
+ 
++  bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
++
+   FILE *debugLogFile;
+ 
+   char** kprintRingBuffer;

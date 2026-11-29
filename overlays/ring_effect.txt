@@ -1,0 +1,24 @@
+# Ring of pixels: Jaguar VLM alpha sub-mode 9 (alpha overlay, mode 9).
+# Used with: mkvlm.py build ... --add-overlay overlays/alpha.bin overlays/alpha.dat 201005c0
+#                              --add-effect overlays/ring_effect.txt
+#
+# R0  feedback from effect 62: zoom 1.016, decay 0x3400, fade to black
+copyrec 62 1 4=00010400 5=00010400 6=00000000 7=34000000 11=10808000
+# R1  ring: 256 points, radius 50 x 36 pixels, frequencies 2 (y) : 3 (x), 2x2 dots,
+#     yellow, no mirror copies (a 2:3 figure is symmetric already)
+#     [0] points-1 [1] Rx|Ry [2] mul1|mul2 [5] colour [6] Sx|Sy [7] cx|cy [8] W|H
+#     [9] dot size [10] mode [11] sym [12] phase [13] x phase offset
+rec 0001000b  ff 00320024 00020003 0 0 d29210ff 003b0036 0058003c 00b00078 2 9 1 0 0
+
+# program
+copyop 62 0                            # analysis config
+op 00000005 00040000 00000000 0000001d # R1 x phase offset += 0x40000 per frame (the figure morphs)
+op 00000806 00008000 00030000 0000001c # R1 phase += 0x8000 + overall env * 0x30000 >> 14 (spins faster when loud)
+op 00000007 00000032 00000018 00030011 # R1 Rx = 50 + env[band0] * 24 >> 14 (bass swells the ring)
+op 00000007 00000024 00000010 00010011 # R1 Ry = 36 + env[band0] * 16 >> 14
+op 0000000a 00000800 00000000 0000001d # R1 x phase offset += stickX * 0x800 (morph by hand)
+op 0007000a 00008000 00010400 00000004 # R0 zoomX = 1.016 + |stickY|
+op 0007000a 00008000 00010400 00000005 # R0 zoomY
+op 00000a0c 00003400 fffff400 00030007 # R0 decay.hi = 0x3400, dipping on beat B
+
+flags 05                               # Fast, Ambient

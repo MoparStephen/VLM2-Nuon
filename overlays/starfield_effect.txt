@@ -1,0 +1,30 @@
+# Starfield effect: Jaguar VLM 3D starfield (alpha overlay, mode 0) drawn into VLM-2 feedback.
+# Used with: mkvlm.py build ... --add-overlay overlays/alpha.bin overlays/alpha.dat 201005c0
+#                              --add-effect overlays/starfield_effect.txt
+#
+# Record order matters: the feedback overlay rewrites the whole frame from the previous
+# one, so the stars are drawn after it (and so feed the next frame's zoom as trails).
+#
+# R0  feedback from effect 62: zoom 1.06, decay 0x2400 (was 0x3e00: long smoky streaks;
+#     0x2400 leaves a short trail per star, the short-fade look of effect 155),
+#     fade to black instead of effect 62's colour
+copyrec 62 1 11=10808000
+# R1  starfield (tag 0001.000b: single call, no audio blocks, overlay 11 = alpha)
+#     [0] count-1  [1] seed  [2] px  [3] py  [4] pz  [5] colour  [6] Sx|Sy  [7] cx|cy
+#     [8] W|H  [9] near-z (2x2 below)  [10] mode 0  [11] symmetry (1 = the point only)
+#     Scale: Jaguar x*128/z around 192 on a 384 screen -> 176x120: Sx = 59, Sy = 54
+#     (round on a 4:3 display).
+rec 0001000b  ff 1d2b 0 0 0 eb8080ff 003b0036 0058003c 00b00078 60 0 1
+
+# program (dest = record*16 + word; mode 3 = high 16 bits)
+copyop 62 0                            # analysis config
+op 00000806 fff80000 fff00000 00000014 # R1 pz += -8.0 + overall env * -16.0 (fly forward, faster when loud;
+#                                        z wraps at 512: a star comes through in 3.2 s, was -2.0 / -8.0)
+op 0000000a 00002000 0 00000012        # R1 px += stickX * 0x2000 (steer)
+op 0001000a 00002000 0 00000013        # R1 py += stickY * 0x2000
+op 00000007 00000060 000000a0 00000010 # R1 count = 0x60 + env[band0] * 0xa0 >> 14 (more stars on bass)
+# (effect 62 also drives zoom and decay from the stick; here the stick only steers:
+#  stick X past +100 would push decay over 0x4000 and white out the screen)
+op 00000a0c 00002400 fffff000 00030007 # R0 decay.hi = 0x2400, dipping on beat B (trails cut short)
+
+flags 04                               # Ambient

@@ -1,0 +1,22 @@
+# Wave surface: Jaguar VLM alpha sub-mode 2 (alpha overlay, mode 2).
+# Used with: mkvlm.py build ... --add-overlay overlays/alpha.bin overlays/alpha.dat 201005c0
+#                              --add-effect overlays/surface_effect.txt
+#
+# R0  feedback from effect 62 as a fading clear: no zoom or rotation, decay 0x2800 (short
+#     trails), fade to black
+copyrec 62 1 4=00010000 5=00010000 6=00000000 7=28000000 11=10808000
+# R1  surface: 32 x 16 points, x spacing 5.0, y offset 0xfc000 (below the centre),
+#     rows from z = 400 to z = 100 (step 20), wave phase steps 8 entries per point and
+#     16 per row; cyan; symmetry 1
+#     [0] cols-1|rows-1 [1] amp [2] vx [3] y0 [4] z [5] colour [6] Sx|Sy [7] cx|cy [8] W|H
+#     [9] vz [10] mode [11] sym [12] phase [13] step/point [14] step/row
+rec 0001000b  001f000f 600 50000 fc000 1900000 c04ab0ff 003b0036 0058003c 00b00078 140000 2 1 0 80000 100000
+
+# program (dest = record*16 + word; mode 1 = low half, 3 = high half)
+copyop 62 0                            # analysis config
+op 00000007 00000600 00002000 00000011 # R1 amp = 0x600 + env[band0] * 0x2000 >> 14 (bass lifts the waves)
+op 00000806 00020000 00080000 0000001c # R1 phase += 0x20000 + overall env * 0x80000 >> 14 (scrolls faster when loud)
+op 0002000a 00080000 00100000 0000001e # R1 row step = 0x100000 + stickX (bend the rows)
+op 0003000a 00080000 000fc000 00000013 # R1 y offset = 0xfc000 + stickY (move the surface)
+
+flags 0c                               # Ambient, MultiColor
