@@ -16,7 +16,8 @@ project: it explores how the Jaguar VLM grew into VLM-2 on NUON.
 1. Download the ZIP from [Releases](../../releases) and unzip it into one folder.
 2. Copy **your own DVD-N501 BIOS dump** (v1.2, 2 MB, usually `dvd-n501_xaa_ver1.2.nic11`)
    into that folder, or drag it onto `VLM2.bat`.
-3. Double-click `VLM2.bat`.
+3. Your own BIOS dump may have been saved to https://mdk.cab/game/n501, please check to make sure your own BIOS dump matches the key of this one.  That way you know it has been successfully dumped.
+4. Double-click `VLM2.bat`.
 
 The first run builds `vlm2run.cof` from your BIOS (about a second); after that the bat
 just starts Nuance. The BIOS is **not included** and won't be provided: VLM-2 is part of
