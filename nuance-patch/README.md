@@ -45,17 +45,17 @@ with its OSD on the overlay channel.
 
 ## Build from upstream master (current, since 2026-11-28)
 
-`nuance-live` now runs upstream master plus the four PR branches, not 0.6.7.
+`nuance-live` now runs upstream master plus the PR branches not yet merged upstream, not 0.6.7.
 
 1. In `VLM2\nuance-upstream` (a clone of the fork MoparStephen/NuanceResurrection, with `upstream` = andkrau), run:
 
    ```
    git fetch upstream
    git checkout -B vlm2-integration upstream/master
-   git merge --no-ff pixel-store-y-saturation dma-flags-stride analog-stick live-audio start-fullscreen-option
+   git merge --no-ff live-audio mute-option analog-axis-mapping window-geometry always-on-top-option
    ```
 
-   Once a PR is merged upstream, drop its branch from the merge.
+   Merge them one at a time if one conflicts. `window-geometry` contains `lock-aspect-4x3`. `always-on-top-option` after it conflicts in `src/GLWindow.h` and `src/NuanceMain.cpp`; keep both sides' lines. Once a PR is merged upstream, drop its branch from the merge.
 
 2. Build. `CL` puts the repo root on the include path, which works around master's `.vcxproj`, where `embedded_shaders.h` can't find `video_generic.vs`:
 
@@ -63,7 +63,7 @@ with its OSD on the overlay channel.
    CL="/I$(cygpath -w "$PWD")" MSBuild Nuance.vcxproj -p:Configuration=Release -p:Platform=Win32 -p:PlatformToolset=v143 -m
    ```
 
-3. Copy `Release\Nuance.exe`, `bios.cof` and the three `video_*` shaders into `VLM2\nuance-live\`. Keep the existing `nuance.cfg` (PS4 mapping, `[LiveAudio]`, `[StartFullscreen] Disabled`), `bootload.cof`, `minibios*.cof` and `FlashEEPROM.bin`. `nuance-test-master` holds a spare copy of the same setup.
+3. Copy `Release\Nuance.exe`, `bios.cof` and the three `video_*` shaders into `VLM2\nuance-live\`. Keep the existing `nuance.cfg` (PS4 mapping, `[LiveAudio]`, `[StartFullscreen] Disabled`, `[LockAspect4x3] Enabled`, `[AlwaysOnTop] Disabled`, `[RememberWindow] Enabled`), `bootload.cof`, `minibios*.cof` and `FlashEEPROM.bin`. `nuance-test-master` holds a spare copy of the same setup.
 
 ## Build from 0.6.7 (the original method)
 
@@ -86,6 +86,29 @@ with its OSD on the overlay channel.
 ```
 [LiveAudio]
 Loopback      ; what the PC is playing (default), or: Capture (default recording device), Disabled
+```
+
+From PRs 07-09 (see `upstream/`):
+
+```
+[LockAspect4x3]
+Enabled       ; 4:3 window resize/maximize, black bars in fullscreen (default Disabled)
+
+[AlwaysOnTop]
+Disabled      ; don't pin the display window above other windows (default Enabled)
+
+[WindowSize]
+960x720       ; picture area; height follows width with LockAspect4x3
+
+[WindowPosition]
+100,100
+
+[RememberWindow]
+Enabled       ; write size/position back into the two entries above on exit
+
+[Controller1Mappings]
+ANALOG_X = JOYAXIS_0_1   ; analog stick axes, also settable in Configure Input
+ANALOG_Y = JOYAXIS_1_0
 ```
 
 ## Protocol

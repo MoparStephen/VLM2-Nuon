@@ -107,16 +107,22 @@ from the official Nuance release> -NuanceLicense <its License.txt>`.
 
 ## Nuance
 
-The ZIP's `Nuance.exe` is built from NuanceResurrection master plus these changes:
+The ZIP's `Nuance.exe` is built from NuanceResurrection master. Merged upstream:
 
 - the negative-Y pixel store fix,
 - the DMA-flags display stride fix,
-- analog stick input,
+- analog stick input, with configurable axes (Configure Input, `ANALOG_X` / `ANALOG_Y`),
 - `[StartFullscreen]`,
-- the live-audio feed.
+- `[LockAspect4x3]`, enabled in the ZIP's `nuance.cfg`,
+- `[WindowSize]`, `[WindowPosition]` and `[RememberWindow]` (enabled in the ZIP).
 
-All of them were submitted upstream, and the first four are merged. Source: branch
-`vlm2-integration` of
+Added on top, and not merged upstream yet:
+
+- the live-audio feed (PR open),
+- `[AlwaysOnTop]` (PR open),
+- a `-mute` command-line switch.
+
+Source: branch `vlm2-nuon-1.2` of
 [MoparStephen/NuanceResurrection](https://github.com/MoparStephen/NuanceResurrection).
 Nuance is © Mike Perry and the Nuance development team; see `License-Nuance.txt` in the ZIP.
 

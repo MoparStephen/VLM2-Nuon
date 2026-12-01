@@ -1,0 +1,121 @@
+diff --git a/nuance.cfg b/nuance.cfg
+index 0b38193..d259767 100644
+--- a/nuance.cfg
++++ b/nuance.cfg
+@@ -42,6 +42,10 @@ Enabled
+ [StartFullscreen]
+ Enabled
+ 
++;Keep the display window above all other windows once a program is loaded (Disabled lets other windows, e.g. a debugger, cover it)
++[AlwaysOnTop]
++Enabled
++
+ ;Available bindings are DPAD_[UP,DOWN,LEFT,RIGHT], CPAD_[UP,DOWN,LEFT,RIGHT], A, L, R, NUON, and START.
+ ;Bindings can be set to KEY_<vkey_num>_0, JOYBUT_<num>_0, JOYAXIS_<axisnum>_[0,1], and JOYPOV_<POVNUM>_[0,1,2,3]
+ ;See win32 documentation for VKEY definitions. Regular character/number vkey values are the same as their uppercase ASCII values.
+diff --git a/src/GLWindow.cpp b/src/GLWindow.cpp
+index 5390969..1a93d3c 100644
+--- a/src/GLWindow.cpp
++++ b/src/GLWindow.cpp
+@@ -574,7 +574,8 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
+         SetWindowLongPtr(window->hWnd, GWL_EXSTYLE, window->fullScreenWindowExtendedStyle);
+         //if(!window->ChangeScreenResolution(window->fullScreenWidth, window->fullScreenHeight))
+         //  MessageBox(HWND_DESKTOP, "Mode Switch Failed.\nRunning In Windowed Mode.", "Error", MB_OK | MB_ICONEXCLAMATION);
+-        SetWindowPos(window->hWnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW); //!! aspect ratio of widescreens wrong for Nuon!
++        // Changing the extended style alone doesn't make the window topmost
++        SetWindowPos(window->hWnd, HWND_TOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW); //!! aspect ratio of widescreens wrong for Nuon!
+         SetCursorPos(GetSystemMetrics(SM_CXSCREEN)/2, GetSystemMetrics(SM_CYSCREEN));
+ 
+         while (ShowCursor(FALSE) >= 0) ;
+@@ -606,7 +607,8 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
+         SetWindowLongPtr(window->hWnd, GWL_STYLE, window->windowStyle);
+         SetWindowLongPtr(window->hWnd, GWL_EXSTYLE, window->windowExtendedStyle);
+         //window->ChangeScreenResolution(0,0);
+-        SetWindowPos(window->hWnd, HWND_TOP,window->x,window->y,window->width,window->height, SWP_SHOWWINDOW);
++        // Fullscreen made the window topmost; changing the extended style alone doesn't undo that
++        SetWindowPos(window->hWnd, window->bAlwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST,window->x,window->y,window->width,window->height, SWP_SHOWWINDOW);
+         SetCursorPos(window->x + window->width/2, window->y + window->height/2);
+ 
+         while (ShowCursor(TRUE) < 0) ;
+diff --git a/src/GLWindow.h b/src/GLWindow.h
+index facb357..bfb405d 100644
+--- a/src/GLWindow.h
++++ b/src/GLWindow.h
+@@ -33,6 +33,7 @@ public:
+   int fullScreenWidth, fullScreenHeight;
+   volatile bool bVisible;
+   bool bFullScreen;
++  bool bAlwaysOnTop = true; // stay topmost when leaving fullscreen
+ 
+   GLWindow();
+   ~GLWindow();
+diff --git a/src/NuanceMain.cpp b/src/NuanceMain.cpp
+index 0b5801d..efb09ba 100644
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -504,7 +504,7 @@ bool Load(const char* file = nullptr)
+       nuonEnv.mpe[3].Go();
+       s_loadedOnce = true;
+       UpdateControlPanelDisplay();
+-      SetWindowPos(display.hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
++      SetWindowPos(display.hWnd, nuonEnv.bAlwaysOnTop ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+       Run();
+       return true;
+     }
+@@ -1084,6 +1084,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+   display.applyControllerState = ApplyControllerState;
+   display.resizeHandler = OnDisplayResize;
+   display.paintHandler = OnDisplayPaint;
++  display.bAlwaysOnTop = nuonEnv.bAlwaysOnTop;
+ 
+   display.Create();
+   while (!display.bVisible) {}
+diff --git a/src/NuonEnvironment.cpp b/src/NuonEnvironment.cpp
+index e56ab43..9f6203e 100644
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -488,6 +488,8 @@ void NuonEnvironment::Init()
+ 
+   bStartFullscreen = true;
+ 
++  bAlwaysOnTop = true;
++
+   trigger_render_video = false;
+ 
+   timer_rate[0] = -1;
+@@ -840,6 +842,9 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+   fprintf_s(configFile, "[StartFullscreen]\n");
+   fprintf_s(configFile, "%s\n\n", bStartFullscreen ? "Enabled" : "Disabled");
+ 
++  fprintf_s(configFile, "[AlwaysOnTop]\n");
++  fprintf_s(configFile, "%s\n\n", bAlwaysOnTop ? "Enabled" : "Disabled");
++
+   if (debugLogFileName)
+   {
+     fprintf_s(configFile, "[DebugLogFile]\n");
+@@ -1017,6 +1022,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
+           ReplaceNewline(line, 0, 1024);
+           bStartFullscreen = !_stricmp(line,"Enabled");
+         }
++        else if(_strnicmp(&line[1],"AlwaysOnTop]",sizeof("AlwaysOnTop]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line, 0, 1024);
++          bAlwaysOnTop = !_stricmp(line,"Enabled");
++        }
+         else if (_strnicmp(&line[1],"DebugLogFile]",sizeof("DebugLogFile]")) == 0)
+         {
+           tokenType = ReadConfigLine(configFile,line);
+diff --git a/src/NuonEnvironment.h b/src/NuonEnvironment.h
+index 657e85b..8da85fb 100644
+--- a/src/NuonEnvironment.h
++++ b/src/NuonEnvironment.h
+@@ -254,6 +254,8 @@ public:
+ 
+   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+ 
++  bool bAlwaysOnTop; // keep the display window above all other windows once a program is loaded
++
+   FILE *debugLogFile;
+ 
+   char** kprintRingBuffer;

@@ -14,8 +14,18 @@ Applied in order, they reproduce `../nuance-vlm2.diff`, which is used to build `
 | [04-live-audio](04-live-audio/PR.md) | new `src/liveaudio.*`, hooks, project files | **Yes.** VLM-2 needs it to work in mainline Nuance. [#90](https://github.com/andkrau/NuanceResurrection/pull/90) |
 | [05-start-fullscreen](05-start-fullscreen/PR.md) | `src/NuonEnvironment.*`, `src/NuanceMain.cpp`, `nuance.cfg` | **Yes.** A `[StartFullscreen]` option for command-line loads. [#92](https://github.com/andkrau/NuanceResurrection/pull/92) |
 | [06-mute-switch](06-mute-switch/PR.md) | `src/NuonEnvironment.*`, `src/NuanceMain.cpp`, `src/NuanceMain_linux.cpp`, `README.md` | **Yes.** A `-mute` command line switch for test runs. Branch `mute-option` on master b7afd86 (made on master, no 0.6.7 diff). Not opened yet. |
+| [07-analog-axis-mapping](07-analog-axis-mapping/PR.md) | `src/NuonEnvironment.*`, `src/InputManager.cpp`, `src/NuanceMain.cpp`, `Nuance.rc`, `nuance.cfg` | **Yes.** Analog X/Y selectable in Configure Input (`ANALOG_X`/`ANALOG_Y` in the cfg). Branch `analog-axis-mapping` on b7afd86. [#96](https://github.com/andkrau/NuanceResurrection/pull/96) |
+| [08-lock-aspect-4x3](08-lock-aspect-4x3/PR.md) | `src/GLWindow.*`, `src/video.*`, `src/NuonEnvironment.*`, `src/NuanceMain*.cpp`, `nuance.cfg` | **Yes.** `[LockAspect4x3]`: 4:3 window resize/maximize, pillarboxed fullscreen. Branch `lock-aspect-4x3` on b7afd86. [#97](https://github.com/andkrau/NuanceResurrection/pull/97) |
+| [09-always-on-top](09-always-on-top/PR.md) | `src/GLWindow.*`, `src/NuonEnvironment.*`, `src/NuanceMain.cpp`, `nuance.cfg` | **Yes.** `[AlwaysOnTop]` option; fullscreen topmost made explicit. Branch `always-on-top-option` on b7afd86. [#98](https://github.com/andkrau/NuanceResurrection/pull/98) |
+| [10-window-geometry](10-window-geometry/PR.md) | `src/NuonEnvironment.*`, `src/GLWindow.*`, `src/NuanceMain.cpp`, `nuance.cfg` | **Yes.** `[WindowSize]`, `[WindowPosition]`, `[RememberWindow]` (saved in place on exit). Branch `window-geometry` on top of `lock-aspect-4x3`; its diff is against that branch. [#99](https://github.com/andkrau/NuanceResurrection/pull/99) (depends on #97) |
+
+PRs 06–10 were made on master; their `.diff` files are against upstream master b7afd86 (`git diff upstream/master <branch>`), not 0.6.7. Each applies on its own. 08 and 09 both add a `GLWindow` member and a WinMain line next to each other, so merging both gives a trivial conflict: keep both lines.
 
 **Merged upstream (seen 2026-11-29):** #87, #88, #89 and #92. #90 (live audio) is still open.
+
+**Opened 2026-11-30:** #96 (07), #97 (08), #98 (09), #99 (10, on top of #97).
+
+**Merged upstream (seen 2026-12-01):** #96 (07), #97 (08) and #99 (10) as well. Still open: #90 (live audio), #98 (always on top). 06 (`-mute`) not opened yet.
 
 ## Submitted (2026-11-28)
 The PRs were opened from branches in the fork github.com/MoparStephen/NuanceResurrection, based on upstream master f28138d:

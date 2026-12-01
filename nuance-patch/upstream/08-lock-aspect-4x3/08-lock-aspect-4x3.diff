@@ -1,0 +1,286 @@
+diff --git a/nuance.cfg b/nuance.cfg
+index 0b38193..fa75564 100644
+--- a/nuance.cfg
++++ b/nuance.cfg
+@@ -34,6 +34,10 @@ Enabled
+ [AutomaticLoadPopup]
+ Enabled
+ 
++;Keep the display at 4:3: the window keeps a 4:3 shape when resized or maximized, and fullscreen shows black bars beside the picture
++[LockAspect4x3]
++Disabled
++
+ ;Use an approximate postprocessing CRT shader for display
+ [UseCRTshader]
+ Enabled
+diff --git a/src/GLWindow.cpp b/src/GLWindow.cpp
+index 5390969..282bc43 100644
+--- a/src/GLWindow.cpp
++++ b/src/GLWindow.cpp
+@@ -129,6 +129,9 @@ bool GLWindow::CreateWindowGL()
+   pfd.dwVisibleMask = 0;
+   pfd.dwDamageMask = 0;
+ 
++  if(bLockAspect)
++    clientHeight = (clientWidth * 3 + 2) / 4;
++
+   RECT windowRect = {x, y, clientWidth + x, clientHeight + y};
+ 
+   AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
+@@ -505,6 +508,70 @@ LRESULT CALLBACK GLWindow::GLWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPA
+       }
+       break;
+ 
++    case WM_SIZING:
++      if(window && window->bLockAspect && !window->bFullScreen)
++      {
++        // Keep the client area 4:3: the dragged edge decides the size, the other
++        // dimension follows (height follows width when a corner is dragged)
++        RECT* const r = (RECT*)lParam;
++        RECT frame = {0, 0, 0, 0};
++        AdjustWindowRectEx(&frame, window->windowStyle, 0, window->windowExtendedStyle);
++        const int frameW = frame.right - frame.left;
++        const int frameH = frame.bottom - frame.top;
++        int cw = (r->right - r->left) - frameW;
++        int ch = (r->bottom - r->top) - frameH;
++        if(wParam == WMSZ_TOP || wParam == WMSZ_BOTTOM)
++          cw = (ch * 4 + 1) / 3;
++        else
++          ch = (cw * 3 + 2) / 4;
++
++        if(wParam == WMSZ_LEFT || wParam == WMSZ_TOPLEFT || wParam == WMSZ_BOTTOMLEFT)
++          r->left = r->right - (cw + frameW);
++        else
++          r->right = r->left + (cw + frameW);
++        if(wParam == WMSZ_TOP || wParam == WMSZ_TOPLEFT || wParam == WMSZ_TOPRIGHT)
++          r->top = r->bottom - (ch + frameH);
++        else
++          r->bottom = r->top + (ch + frameH);
++        return TRUE;
++      }
++      break;
++
++    case WM_GETMINMAXINFO:
++      // Sent before WM_CREATE, so window can still be null here
++      if(window && window->bLockAspect)
++      {
++        // Maximize to the largest 4:3 client area that fits the monitor's work area, centred.
++        // The positions are relative to the monitor's top left corner.
++        MONITORINFO mi;
++        mi.cbSize = sizeof(mi);
++        if(GetMonitorInfo(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST), &mi))
++        {
++          MINMAXINFO* const mmi = (MINMAXINFO*)lParam;
++          RECT frame = {0, 0, 0, 0};
++          AdjustWindowRectEx(&frame, window->windowStyle, 0, window->windowExtendedStyle);
++          const int frameW = frame.right - frame.left;
++          const int frameH = frame.bottom - frame.top;
++          const int workW = mi.rcWork.right - mi.rcWork.left;
++          const int workH = mi.rcWork.bottom - mi.rcWork.top;
++          int cw = workW - frameW;
++          int ch = workH - frameH;
++          if(cw > 0 && ch > 0)
++          {
++            if(cw * 3 > ch * 4)
++              cw = (ch * 4 + 1) / 3;
++            else
++              ch = (cw * 3 + 2) / 4;
++            mmi->ptMaxSize.x = cw + frameW;
++            mmi->ptMaxSize.y = ch + frameH;
++            mmi->ptMaxPosition.x = (mi.rcWork.left - mi.rcMonitor.left) + (workW - mmi->ptMaxSize.x) / 2;
++            mmi->ptMaxPosition.y = (mi.rcWork.top - mi.rcMonitor.top) + (workH - mmi->ptMaxSize.y) / 2;
++          }
++        }
++        return 0;
++      }
++      break;
++
+     case WM_SIZE:
+       videoTexInfo.bUpdateDisplayList = true;   // as we need to update the display list (videoTexInfo.windowTexCoords) due to changed resolution
+       videoTexInfo.bUpdateTextureStates = true; // as we need to update the uniform that holds the resolution
+diff --git a/src/GLWindow.h b/src/GLWindow.h
+index facb357..b4352ca 100644
+--- a/src/GLWindow.h
++++ b/src/GLWindow.h
+@@ -33,6 +33,7 @@ public:
+   int fullScreenWidth, fullScreenHeight;
+   volatile bool bVisible;
+   bool bFullScreen;
++  bool bLockAspect = false; // keep the client area 4:3 when the window is resized or maximized
+ 
+   GLWindow();
+   ~GLWindow();
+diff --git a/src/NuanceMain.cpp b/src/NuanceMain.cpp
+index 0b5801d..7422176 100644
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -1084,6 +1084,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+   display.applyControllerState = ApplyControllerState;
+   display.resizeHandler = OnDisplayResize;
+   display.paintHandler = OnDisplayPaint;
++  display.bLockAspect = nuonEnv.bLockAspect4x3;
++  bVideoKeep4x3 = nuonEnv.bLockAspect4x3;
+ 
+   display.Create();
+   while (!display.bVisible) {}
+diff --git a/src/NuanceMain_linux.cpp b/src/NuanceMain_linux.cpp
+index c27660c..b10c580 100644
+--- a/src/NuanceMain_linux.cpp
++++ b/src/NuanceMain_linux.cpp
+@@ -183,6 +183,7 @@ int main(int argc, char* argv[])
+   display.applyControllerState = ApplyControllerState;
+   display.resizeHandler = OnDisplayResize;
+   display.paintHandler = OnDisplayPaint;
++  bVideoKeep4x3 = nuonEnv.bLockAspect4x3; // picture only; the window itself isn't locked here
+ 
+   display.Create();
+ 
+diff --git a/src/NuonEnvironment.cpp b/src/NuonEnvironment.cpp
+index e56ab43..5b0b49a 100644
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -484,6 +484,8 @@ void NuonEnvironment::Init()
+ 
+   bAutomaticLoadPopup = true;
+ 
++  bLockAspect4x3 = false;
++
+   bUseCRTshader = true;
+ 
+   bStartFullscreen = true;
+@@ -834,6 +836,9 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+   fprintf_s(configFile, "[AutomaticLoadPopup]\n");
+   fprintf_s(configFile, "%s\n\n", bAutomaticLoadPopup ? "Enabled" : "Disabled");
+ 
++  fprintf_s(configFile, "[LockAspect4x3]\n");
++  fprintf_s(configFile, "%s\n\n", bLockAspect4x3 ? "Enabled" : "Disabled");
++
+   fprintf_s(configFile, "[UseCRTshader]\n");
+   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
+ 
+@@ -1006,6 +1011,12 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
+           tokenType = ReadConfigLine(configFile,line);
+           bAutomaticLoadPopup = !_stricmp(line,"Enabled");
+         }
++        else if(_strnicmp(&line[1],"LockAspect4x3]",sizeof("LockAspect4x3]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line, 0, 1024);
++          bLockAspect4x3 = !_stricmp(line,"Enabled");
++        }
+         else if(_strnicmp(&line[1],"UseCRTshader]",sizeof("UseCRTshader]")) == 0)
+         {
+           tokenType = ReadConfigLine(configFile,line);
+diff --git a/src/NuonEnvironment.h b/src/NuonEnvironment.h
+index 657e85b..2963451 100644
+--- a/src/NuonEnvironment.h
++++ b/src/NuonEnvironment.h
+@@ -250,6 +250,8 @@ public:
+ 
+   bool bAutomaticLoadPopup;
+ 
++  bool bLockAspect4x3; // keep the display window (and the picture in fullscreen) at 4:3
++
+   bool bUseCRTshader;
+ 
+   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line
+diff --git a/src/video.cpp b/src/video.cpp
+index 4a038a1..61637f1 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -100,6 +100,30 @@ static bool bTexturesInitialized = false;
+ static bool bShadersInstalled = false;
+ static bool bSetupViewport = false;
+ 
++bool bVideoKeep4x3 = false;
++
++// The part of the window the picture is drawn into: all of it, or with
++// bVideoKeep4x3 the largest centred 4:3 rectangle
++static void GetVideoViewport(const int winwidth, const int winheight, int &x, int &y, int &w, int &h)
++{
++  x = 0;
++  y = 0;
++  w = winwidth;
++  h = winheight;
++  if(!bVideoKeep4x3 || winwidth <= 0 || winheight <= 0)
++    return;
++  if(winwidth * 3 > winheight * 4)      // wider than 4:3: bars left and right
++  {
++    w = (winheight * 4 + 1) / 3;
++    x = (winwidth - w) / 2;
++  }
++  else if(winwidth * 3 < winheight * 4) // taller than 4:3: bars top and bottom
++  {
++    h = (winwidth * 3 + 2) / 4;
++    y = (winheight - h) / 2;
++  }
++}
++
+ static uint32 mainChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
+ static uint32 overlayChannelBuffer[ALLOCATED_TEXTURE_WIDTH*ALLOCATED_TEXTURE_HEIGHT];
+ 
+@@ -193,8 +217,10 @@ void UpdateTextureStates()
+   glUniform1f(uniformLoc, bMainChannelActive ? ((pixType == 2) ? 1.0f : 0.0f) : -1.0f);
+   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "resy");
+   glUniform1f(uniformLoc, VIDEO_HEIGHT);
++  int vx, vy, vw, vh;
++  GetVideoViewport(display.clientWidth, display.clientHeight, vx, vy, vw, vh);
+   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "windowRes");
+-  glUniform2f(uniformLoc, (float)display.clientWidth, (float)display.clientHeight);
++  glUniform2f(uniformLoc, (float)vw, (float)vh);
+   uniformLoc = glGetUniformLocation(shaderProgram.GetProgramObject(), "scaleInternal");
+   glUniform4f(uniformLoc, (float)((double)structMainChannel.src_width * (1.0 / ALLOCATED_TEXTURE_WIDTH)), (float)((double)structMainChannel.src_height * (1.0 / ALLOCATED_TEXTURE_HEIGHT)), (float)((double)structOverlayChannel.src_width * (1.0 / ALLOCATED_TEXTURE_WIDTH)), (float)((double)structOverlayChannel.src_height * (1.0 / ALLOCATED_TEXTURE_HEIGHT)));
+   }
+@@ -349,13 +375,15 @@ void UpdateDisplayList()
+     videoTexInfo.displayListName[3] = glGenLists(1);
+   }
+ 
++  int vx, vy, vw, vh;
++  GetVideoViewport(display.clientWidth, display.clientHeight, vx, vy, vw, vh);
+   videoTexInfo.windowTexCoords[0] = 0.f;
+   videoTexInfo.windowTexCoords[1] = 0.f;
+   videoTexInfo.windowTexCoords[2] = 0.f;
+-  videoTexInfo.windowTexCoords[3] = (float)display.clientHeight;
+-  videoTexInfo.windowTexCoords[4] = (float)display.clientWidth;
+-  videoTexInfo.windowTexCoords[5] = (float)display.clientHeight;
+-  videoTexInfo.windowTexCoords[6] = (float)display.clientWidth;
++  videoTexInfo.windowTexCoords[3] = (float)vh;
++  videoTexInfo.windowTexCoords[4] = (float)vw;
++  videoTexInfo.windowTexCoords[5] = (float)vh;
++  videoTexInfo.windowTexCoords[6] = (float)vw;
+   videoTexInfo.windowTexCoords[7] = 0.f;
+ 
+   if(channelState == (CHANNELSTATE_MAIN_ACTIVE|CHANNELSTATE_OVERLAY_ACTIVE))
+@@ -630,6 +658,19 @@ void RenderVideo(const int winwidth, const int winheight)
+     bSetupViewport = true;
+   }
+ 
++  if(bVideoKeep4x3)
++  {
++    // Clear the whole window (the bars), then draw into the centred 4:3 rectangle.
++    // Done every frame: resize handlers reset the viewport to the whole window.
++    int vx, vy, vw, vh;
++    GetVideoViewport(winwidth, winheight, vx, vy, vw, vh);
++    if(bUseSeparateThread) gfx_lock.lock();
++    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glViewport(vx, vy, vw, vh);
++    if(bUseSeparateThread) gfx_lock.unlock();
++  }
++
+   if (videoTexInfo.bUpdateTextureStates)
+   {
+     UpdateTextureStates();
+diff --git a/src/video.h b/src/video.h
+index ecabebb..ce2fef5 100644
+--- a/src/video.h
++++ b/src/video.h
+@@ -105,6 +105,8 @@ void VidSetBorderColor(MPE &mpe);
+ void VidSetCLUTRange(MPE &mpe);
+ void InitializeColorSpaceTables();
+ void RenderVideo(int width, int height);
++// When set, RenderVideo keeps the picture at 4:3, centred, with black bars in a window or screen of any other shape
++extern bool bVideoKeep4x3;
+ #ifdef LIBRETRO
+ void VideoDebugState(char *out, size_t size);
+ #endif

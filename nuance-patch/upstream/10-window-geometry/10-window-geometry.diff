@@ -1,0 +1,339 @@
+diff --git a/nuance.cfg b/nuance.cfg
+index fa75564..f861b37 100644
+--- a/nuance.cfg
++++ b/nuance.cfg
+@@ -38,6 +38,18 @@ Enabled
+ [LockAspect4x3]
+ Disabled
+ 
++;Size of the display window's picture area (WxH) and the position of its top left corner on screen (X,Y).
++;With [LockAspect4x3] Enabled the height follows the width. Without these, the window is 720x480 at 100,100.
++;[WindowSize]
++;960x720
++;[WindowPosition]
++;100,100
++
++;Write the window's size and position back into [WindowSize] and [WindowPosition] when Nuance exits,
++;so it reopens where it was left (only those two values in this file are changed)
++[RememberWindow]
++Disabled
++
+ ;Use an approximate postprocessing CRT shader for display
+ [UseCRTshader]
+ Enabled
+diff --git a/src/GLWindow.cpp b/src/GLWindow.cpp
+index 282bc43..284156d 100644
+--- a/src/GLWindow.cpp
++++ b/src/GLWindow.cpp
+@@ -87,6 +87,35 @@ void GLWindow::OnResize(int _width, int _height)
+   }
+ }
+ 
++void GLWindow::GetNormalGeometry(int& clientW, int& clientH, int& clientX, int& clientY) const
++{
++  RECT frame = {0, 0, 0, 0};
++  AdjustWindowRectEx(&frame, windowStyle, 0, windowExtendedStyle);
++
++  if(bFullScreen)
++  {
++    // Saved when fullscreen was entered: the window's outer top left and its client size
++    clientW = restoreWidth;
++    clientH = restoreHeight;
++    clientX = restoreX - frame.left;
++    clientY = restoreY - frame.top;
++    return;
++  }
++
++  WINDOWPLACEMENT wp;
++  wp.length = sizeof(wp);
++  GetWindowPlacement(hWnd, &wp);
++  RECT r = wp.rcNormalPosition; // workspace coordinates: relative to the monitor's work area
++  MONITORINFO mi;
++  mi.cbSize = sizeof(mi);
++  if(GetMonitorInfo(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
++    OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
++  clientW = (r.right - r.left) - (frame.right - frame.left);
++  clientH = (r.bottom - r.top) - (frame.bottom - frame.top);
++  clientX = r.left - frame.left;
++  clientY = r.top - frame.top;
++}
++
+ void GLWindow::ToggleFullscreen()
+ {
+   PostMessage(hWnd, WM_TOGGLEFULLSCREEN, 0, 0);
+@@ -135,6 +164,14 @@ bool GLWindow::CreateWindowGL()
+   RECT windowRect = {x, y, clientWidth + x, clientHeight + y};
+ 
+   AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
++  if(!MonitorFromRect(&windowRect, MONITOR_DEFAULTTONULL))
++  {
++    // A configured position that is on no monitor (e.g. one that was disconnected)
++    x = 100;
++    y = 100;
++    windowRect = {x, y, clientWidth + x, clientHeight + y};
++    AdjustWindowRectEx(&windowRect, windowStyle, 0, windowExtendedStyle);
++  }
+   restoreX = x;
+   restoreY = y;
+   restoreWidth = windowRect.right - windowRect.left;
+diff --git a/src/GLWindow.h b/src/GLWindow.h
+index b4352ca..cd70008 100644
+--- a/src/GLWindow.h
++++ b/src/GLWindow.h
+@@ -42,6 +42,8 @@ public:
+   void MessagePump();
+   void ToggleFullscreen();
+   void UpdateRestoreValues();
++  // Client area size and top left corner of the window in its normal (not maximized, not fullscreen) state
++  void GetNormalGeometry(int& clientW, int& clientH, int& clientX, int& clientY) const;
+   InputManager* GetInputManager() { return inputManager; }
+ 
+   GLWINDOW_KEYCALLBACK keyDownHandler;
+diff --git a/src/NuanceMain.cpp b/src/NuanceMain.cpp
+index 7422176..93a6201 100644
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -1086,6 +1086,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+   display.paintHandler = OnDisplayPaint;
+   display.bLockAspect = nuonEnv.bLockAspect4x3;
+   bVideoKeep4x3 = nuonEnv.bLockAspect4x3;
++  if(nuonEnv.windowWidth > 0)
++  {
++    display.clientWidth = nuonEnv.windowWidth;
++    display.clientHeight = nuonEnv.windowHeight; // replaced by width*3/4 with [LockAspect4x3]
++  }
++  if(nuonEnv.bWindowPosValid)
++  {
++    display.x = nuonEnv.windowX;
++    display.y = nuonEnv.windowY;
++  }
+ 
+   display.Create();
+   while (!display.bVisible) {}
+@@ -1316,6 +1326,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
+ CLEANUP AND APPLICATION SHUTDOWN CODE
+ ********************************************************************/
+ 
++  if(nuonEnv.bRememberWindow)
++  {
++    int w, h, x, y;
++    display.GetNormalGeometry(w, h, x, y);
++    nuonEnv.SaveWindowGeometry(w, h, x, y);
++  }
++
+   ShowWindow(hDlg,FALSE);
+   ShowWindow(hStatusDlg,FALSE);
+   EndDialog(hDlg,IDOK);
+diff --git a/src/NuonEnvironment.cpp b/src/NuonEnvironment.cpp
+index 5b0b49a..4fdbd32 100644
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -16,6 +16,9 @@
+ #include "NuonEnvironment.h"
+ #include "NuonMemoryMap.h"
+ #include "byteswap.h"
++#include <cctype>
++#include <cstdlib>
++#include <string>
+ 
+ #ifndef LIBRETRO
+ // Standalone only: in the libretro core RetroArch owns audio output, retro_run
+@@ -486,6 +489,13 @@ void NuonEnvironment::Init()
+ 
+   bLockAspect4x3 = false;
+ 
++  windowWidth = 0;
++  windowHeight = 0;
++  windowX = 0;
++  windowY = 0;
++  bWindowPosValid = false;
++  bRememberWindow = false;
++
+   bUseCRTshader = true;
+ 
+   bStartFullscreen = true;
+@@ -802,6 +812,114 @@ ConfigTokenType NuonEnvironment::ReadConfigLine(FILE *file, char buf[1025])
+   }
+ }
+ 
++// Parses "<int><sep><int>", e.g. "960x720" or "100,-20"
++static bool ParseIntPair(const char* str, const char sep, int& a, int& b)
++{
++  char* end;
++  const long v0 = strtol(str, &end, 10);
++  if ((end == str) || (tolower((unsigned char)*end) != sep))
++    return false;
++  const char* const str2 = end + 1;
++  const long v1 = strtol(str2, &end, 10);
++  if ((end == str2) || (*end != '\0'))
++    return false;
++  a = (int)v0;
++  b = (int)v1;
++  return true;
++}
++
++// Sets the value of [section] in the text of a cfg file: replaces the first non-empty
++// line after the section header, or inserts one if that line is a comment or another
++// section. A missing section is appended at the end.
++static void SetConfigValue(std::string& text, const char* const section, const char* const value, const char* const nl)
++{
++  const std::string header = std::string("[") + section + "]";
++  size_t lineStart = 0;
++  while (lineStart < text.size())
++  {
++    size_t lineEnd = text.find('\n', lineStart);
++    if (lineEnd == std::string::npos)
++      lineEnd = text.size();
++    std::string line = text.substr(lineStart, lineEnd - lineStart);
++    while (!line.empty() && isspace((unsigned char)line.back()))
++      line.pop_back();
++    const size_t first = line.find_first_not_of(" \t");
++    if ((first != std::string::npos) && !_stricmp(line.c_str() + first, header.c_str()))
++    {
++      size_t valueStart = (lineEnd < text.size()) ? lineEnd + 1 : text.size();
++      if (lineEnd == text.size())
++      {
++        text += nl;
++        valueStart = text.size();
++      }
++      // Skip empty lines, as ReadConfigLine does
++      size_t pos = valueStart;
++      while (pos < text.size())
++      {
++        size_t end = text.find('\n', pos);
++        if (end == std::string::npos)
++          end = text.size();
++        const std::string l = text.substr(pos, end - pos);
++        const size_t f = l.find_first_not_of(" \t\r");
++        if (f != std::string::npos)
++        {
++          if ((l[f] != '[') && (l[f] != ';'))
++          {
++            size_t valueEnd = end;
++            if ((valueEnd > pos) && (text[valueEnd - 1] == '\r'))
++              valueEnd--;
++            text.replace(pos, valueEnd - pos, value);
++            return;
++          }
++          break;
++        }
++        pos = (end < text.size()) ? end + 1 : text.size();
++      }
++      text.insert(valueStart, std::string(value) + nl);
++      return;
++    }
++    lineStart = lineEnd + 1;
++  }
++
++  if (!text.empty() && (text.back() != '\n'))
++    text += nl;
++  text += nl + header + nl + value + nl;
++}
++
++bool NuonEnvironment::SaveWindowGeometry(const int width, const int height, const int x, const int y)
++{
++  windowWidth = width;
++  windowHeight = height;
++  windowX = x;
++  windowY = y;
++  bWindowPosValid = true;
++
++  // Only these two values change; the rest of the file (comments, order) stays as it is
++  std::string text;
++  FILE* file;
++  if (fopen_s(&file, cfgFileName.c_str(), "rb") == 0)
++  {
++    char buf[4096];
++    size_t n;
++    while ((n = fread(buf, 1, sizeof(buf), file)) > 0)
++      text.append(buf, n);
++    fclose(file);
++  }
++  const char* const nl = (text.find("\r\n") != std::string::npos) ? "\r\n" : "\n";
++
++  char value[32];
++  snprintf(value, sizeof(value), "%dx%d", width, height);
++  SetConfigValue(text, "WindowSize", value, nl);
++  snprintf(value, sizeof(value), "%d,%d", x, y);
++  SetConfigValue(text, "WindowPosition", value, nl);
++
++  if (fopen_s(&file, cfgFileName.c_str(), "wb") != 0)
++    return false;
++  const bool ok = fwrite(text.data(), 1, text.size(), file) == text.size();
++  fclose(file);
++  return ok;
++}
++
+ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+ {
+   FILE* configFile;
+@@ -839,6 +957,21 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+   fprintf_s(configFile, "[LockAspect4x3]\n");
+   fprintf_s(configFile, "%s\n\n", bLockAspect4x3 ? "Enabled" : "Disabled");
+ 
++  if (windowWidth > 0)
++  {
++    fprintf_s(configFile, "[WindowSize]\n");
++    fprintf_s(configFile, "%dx%d\n\n", windowWidth, windowHeight);
++  }
++
++  if (bWindowPosValid)
++  {
++    fprintf_s(configFile, "[WindowPosition]\n");
++    fprintf_s(configFile, "%d,%d\n\n", windowX, windowY);
++  }
++
++  fprintf_s(configFile, "[RememberWindow]\n");
++  fprintf_s(configFile, "%s\n\n", bRememberWindow ? "Enabled" : "Disabled");
++
+   fprintf_s(configFile, "[UseCRTshader]\n");
+   fprintf_s(configFile, "%s\n\n", bUseCRTshader ? "Enabled" : "Disabled");
+ 
+@@ -1017,6 +1150,29 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
+           ReplaceNewline(line, 0, 1024);
+           bLockAspect4x3 = !_stricmp(line,"Enabled");
+         }
++        else if(_strnicmp(&line[1],"WindowSize]",sizeof("WindowSize]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line, 0, 1024);
++          int w, h;
++          if (ParseIntPair(line, 'x', w, h) && (w >= 64) && (h >= 48) && (w <= 16384) && (h <= 16384))
++          {
++            windowWidth = w;
++            windowHeight = h;
++          }
++        }
++        else if(_strnicmp(&line[1],"WindowPosition]",sizeof("WindowPosition]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line, 0, 1024);
++          bWindowPosValid = ParseIntPair(line, ',', windowX, windowY);
++        }
++        else if(_strnicmp(&line[1],"RememberWindow]",sizeof("RememberWindow]")) == 0)
++        {
++          tokenType = ReadConfigLine(configFile,line);
++          ReplaceNewline(line, 0, 1024);
++          bRememberWindow = !_stricmp(line,"Enabled");
++        }
+         else if(_strnicmp(&line[1],"UseCRTshader]",sizeof("UseCRTshader]")) == 0)
+         {
+           tokenType = ReadConfigLine(configFile,line);
+diff --git a/src/NuonEnvironment.h b/src/NuonEnvironment.h
+index 2963451..21cc071 100644
+--- a/src/NuonEnvironment.h
++++ b/src/NuonEnvironment.h
+@@ -252,6 +252,13 @@ public:
+ 
+   bool bLockAspect4x3; // keep the display window (and the picture in fullscreen) at 4:3
+ 
++  // Display window: client area size (0 = default) and the client area's top left corner on screen
++  int windowWidth, windowHeight;
++  int windowX, windowY;
++  bool bWindowPosValid;  // windowX/windowY were given
++  bool bRememberWindow;  // write the size and position back to the cfg file on exit
++  bool SaveWindowGeometry(int width, int height, int x, int y);
++
+   bool bUseCRTshader;
+ 
+   bool bStartFullscreen; // go fullscreen when a program is loaded from the command line

@@ -72,6 +72,9 @@ L+R + stick up/down                        beat click on / off
 L+R (no analog stick)                      toggle "D-pad acts as the stick"
 
 F1 toggles fullscreen (Nuance starts fullscreen; [StartFullscreen] in nuance.cfg).
+The picture keeps its 4:3 shape ([LockAspect4x3]). The window reopens at the
+size and place you left it ([RememberWindow]). [AlwaysOnTop] Disabled lets
+other windows cover it.
 Gamepad buttons are mapped in nuance.cfg, [Controller1Mappings].
 
 On-screen display: E = effect number / count (H = held, R1/R2 = beat detection),
@@ -107,15 +110,19 @@ docs/technical-notes.md and docs/jaguar_vs_vlm2.md.
 
 Nuance
 ------
-Nuance.exe is built from NuanceResurrection master plus these changes (all
-submitted upstream; the first four are already merged):
+Nuance.exe is built from NuanceResurrection master. Merged upstream:
   - negative pixel Y stored as 0, as on real hardware (fixes the washed-out
     look of some effects)
   - display row stride taken from the DMA flags
-  - analog stick input
-  - [StartFullscreen] option
+  - analog stick input; its axes can be set in Configure Input
+    (ANALOG_X / ANALOG_Y in nuance.cfg)
+  - [StartFullscreen], [LockAspect4x3], [WindowSize], [WindowPosition] and
+    [RememberWindow] options
+Added on top (not merged upstream yet):
   - live audio feed (WASAPI loopback / capture) for programs that ask for it
-Source: https://github.com/MoparStephen/NuanceResurrection (branch vlm2-integration)
+  - [AlwaysOnTop] option
+  - -mute command-line switch (no audio output)
+Source: https://github.com/MoparStephen/NuanceResurrection (branch vlm2-nuon-1.2)
 Official Nuance: https://github.com/andkrau/NuanceResurrection
 Nuance is (c) Mike Perry and the Nuance development team; see License-Nuance.txt.
 

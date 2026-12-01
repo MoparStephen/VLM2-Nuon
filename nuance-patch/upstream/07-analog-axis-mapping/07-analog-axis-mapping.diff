@@ -1,0 +1,278 @@
+diff --git a/Nuance.rc b/Nuance.rc
+index 5f406d4..f443e52 100644
+--- a/Nuance.rc
++++ b/Nuance.rc
+@@ -146,9 +146,9 @@ BEGIN
+     LTEXT           "L",IDC_LABEL_L,264,36,8,8
+     EDITTEXT        IDC_SET_R,306,54,72,14,ES_CENTER | ES_UPPERCASE | ES_READONLY
+     LTEXT           "R",IDC_LABEL_R,264,54,8,8
+-    EDITTEXT        IDD_SET_ANALOGX,306,72,72,14,ES_CENTER | ES_UPPERCASE | ES_READONLY | WS_DISABLED
++    EDITTEXT        IDD_SET_ANALOGX,306,72,72,14,ES_CENTER | ES_UPPERCASE | ES_READONLY
+     LTEXT           "Analog X",IDC_LABEL_ANALOGX,264,72,36,8
+-    EDITTEXT        IDD_SET_ANALOGY,306,90,72,14,ES_CENTER | ES_UPPERCASE | ES_READONLY | WS_DISABLED
++    EDITTEXT        IDD_SET_ANALOGY,306,90,72,14,ES_CENTER | ES_UPPERCASE | ES_READONLY
+     LTEXT           "Analog Y",IDC_LABEL_ANALOGY,264,90,36,8
+     COMBOBOX        IDC_JOYSTICK_COMBO,96,18,180,126,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+     LTEXT           "Joystick",IDC_STATIC,54,18,36,8
+diff --git a/nuance.cfg b/nuance.cfg
+index 0b38193..a2eb0ed 100644
+--- a/nuance.cfg
++++ b/nuance.cfg
+@@ -45,6 +45,7 @@ Enabled
+ ;Available bindings are DPAD_[UP,DOWN,LEFT,RIGHT], CPAD_[UP,DOWN,LEFT,RIGHT], A, L, R, NUON, and START.
+ ;Bindings can be set to KEY_<vkey_num>_0, JOYBUT_<num>_0, JOYAXIS_<axisnum>_[0,1], and JOYPOV_<POVNUM>_[0,1,2,3]
+ ;See win32 documentation for VKEY definitions. Regular character/number vkey values are the same as their uppercase ASCII values.
++;ANALOG_X and ANALOG_Y (the analog stick) take JOYAXIS_<axisnum>_<end> only, where <end> is the end of the axis that means right (X) or up (Y): 1 = its maximum, 0 = its minimum.
+ [Controller1Mappings]
+ ; Default keyboard config Nuance has always shipped with:
+ ; '3' key
+@@ -75,6 +76,9 @@ DPAD_LEFT = KEY_37_0
+ NUON = KEY_83_0
+ ; 'A' key
+ START = KEY_65_0
++; Analog stick: the joystick's first two axes (_1 = the axis's maximum is right/up, _0 = its minimum is)
++ANALOG_X = JOYAXIS_0_1
++ANALOG_Y = JOYAXIS_1_0
+ 
+ ; Mappings for the LogitechWingMan Action Pad w/Mode light lit (analog enable):
+ ;CPAD_UP = JOYBUT_5_0
+diff --git a/src/InputManager.cpp b/src/InputManager.cpp
+index e4d82e9..461e7b9 100644
+--- a/src/InputManager.cpp
++++ b/src/InputManager.cpp
+@@ -348,12 +348,26 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
+     int idx;
+     int subIdx;
+ 
+-    // Analog stick for the NUON controller (DirectInput Y grows downwards;
+-    // NUON's yAxis is taken as up = positive)
++    // The joystick axes lX..rglSlider[1], in the order JOYAXIS_<idx> numbers them
++    constexpr size_t AxisCount = (offsetof(DIJOYSTATE2, rglSlider) + sizeof(js.rglSlider) -
++                                  offsetof(DIJOYSTATE2, lX)) / sizeof(LONG);
++
++    // Analog stick for the NUON controller (right and up = positive). Each axis
++    // reads the joystick axis its mapping names, negated when the mapping says
++    // that axis's minimum is the positive end (DirectInput Y grows downwards)
+     {
+-      const LONG x = js.lX, y = -js.lY;
+-      g_joyAnalogX = (int8)(x < -128 ? -128 : x > 127 ? 127 : x);
+-      g_joyAnalogY = (int8)(y < -128 ? -128 : y > 127 ? 127 : y);
++      const LONG* const axes = &js.lX;
++      int8 analog[2];
++      for (unsigned int a = 0; a < 2; a++)
++      {
++        const ControllerButtonMapping& m = nuonEnv.GetAnalogMapping(a);
++        LONG v = 0;
++        if ((m.idx >= 0) && ((size_t)m.idx < AxisCount))
++          v = m.subIdx ? axes[m.idx] : -axes[m.idx];
++        analog[a] = (int8)(v < -128 ? -128 : v > 127 ? 127 : v);
++      }
++      g_joyAnalogX = analog[0];
++      g_joyAnalogY = analog[1];
+     }
+ 
+ #define DO_CTRLR1()                                                                             \
+@@ -454,8 +468,6 @@ void InputManagerImpl::UpdateState(CONTROLLER_CALLBACK applyState, ANYPRESSED_CA
+ #undef CURSTATE
+ #undef PREVSTATE
+ 
+-    constexpr size_t AxisCount = (offsetof(DIJOYSTATE2, rglSlider) + sizeof(js.rglSlider) -
+-                                  offsetof(DIJOYSTATE2, lX)) / sizeof(LONG);
+     static bool axisLastState[AxisCount][2] = {};
+     bool axisState[AxisCount][2] = {};
+ #define CURSTATE() (axisState[idx][subIdx])
+diff --git a/src/NuanceMain.cpp b/src/NuanceMain.cpp
+index 0b5801d..4716c0b 100644
+--- a/src/NuanceMain.cpp
++++ b/src/NuanceMain.cpp
+@@ -564,6 +564,37 @@ static int EditIDToCtrlrBitnum(int id)
+   }
+ }
+ 
++// Analog stick axis (0 = X, 1 = Y) set by an edit control, or -1 for a button control
++static int EditIDToAnalogAxis(int id)
++{
++  switch (id)
++  {
++  case IDD_SET_ANALOGX:
++    return 0;
++
++  case IDD_SET_ANALOGY:
++    return 1;
++
++  default:
++    return -1;
++  }
++}
++
++static const ControllerButtonMapping& GetEditMapping(int id)
++{
++  const int axis = EditIDToAnalogAxis(id);
++  return (axis >= 0) ? nuonEnv.GetAnalogMapping(axis) : nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id));
++}
++
++static void SetEditMapping(int id, const ControllerButtonMapping& mapping)
++{
++  const int axis = EditIDToAnalogAxis(id);
++  if (axis >= 0)
++    nuonEnv.SetAnalogMapping(axis, mapping);
++  else
++    nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), mapping);
++}
++
+ void SetNewMapping(HWND hWnd, InputManager::InputType type, int idx, int subIdx)
+ {
+   char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
+@@ -584,7 +615,8 @@ LRESULT APIENTRY SetButtonControlProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
+   {
+     MSG* msg = (MSG*)lParam;
+ 
+-    if (msg->message == WM_KEYDOWN)
++    // The analog stick boxes only take joystick axes, so keys keep their default processing (Tab, Escape)
++    if ((msg->message == WM_KEYDOWN) && (EditIDToAnalogAxis(GetDlgCtrlID(hWnd)) < 0))
+     {
+       switch (msg->wParam)
+       {
+@@ -637,7 +669,9 @@ static void AnyJoyPressed(void* ctx, InputManager::InputType type, int idx, int
+     _op(IDC_SET_A); \
+     _op(IDC_SET_B); \
+     _op(IDC_SET_L); \
+-    _op(IDC_SET_R)
++    _op(IDC_SET_R); \
++    _op(IDD_SET_ANALOGX); \
++    _op(IDD_SET_ANALOGY)
+ 
+ static constexpr unsigned int IDT_JOY_TIMER = 0x00000001;
+ static HWND hFocusedWnd = nullptr;
+@@ -689,7 +723,7 @@ do { \
+   { \
+     pOrigEditProc = proc; \
+   } \
+-  nuonEnv.GetMappingForCTRLRBitnum(EditIDToCtrlrBitnum(id)).toString(mappingStr, _countof(mappingStr)); \
++  GetEditMapping(id).toString(mappingStr, _countof(mappingStr)); \
+   SetWindowText(hwndCtrl, mappingStr); \
+ } while (0)
+       FOR_ALL_JOY_EDIT_CTRLS(INIT_CTRLR_EDIT);
+@@ -753,7 +787,7 @@ do { \
+   GetWindowTextA(hEditWnd, dlgText, _countof(dlgText)); \
+   ControllerButtonMapping newMap; \
+   ControllerButtonMapping::fromString(dlgText, &newMap); \
+-  nuonEnv.SetControllerButtonMapping(EditIDToCtrlrBitnum(id), newMap); \
++  SetEditMapping(id, newMap); \
+ } while (0)
+         FOR_ALL_JOY_EDIT_CTRLS(APPLY_MAPPING);
+ #undef APPLY_MAPPING
+@@ -806,6 +840,8 @@ do { \
+     case IDC_SET_B:
+     case IDC_SET_L:
+     case IDC_SET_R:
++    case IDD_SET_ANALOGX:
++    case IDD_SET_ANALOGY:
+       switch (HIWORD(wParam))
+       {
+       case EN_SETFOCUS:
+@@ -847,7 +883,8 @@ do { \
+ 
+       im->UpdateState(NULL, AnyJoyPressed, &ctx);
+ 
+-      if (ctx.pressed)
++      // An analog stick box takes only a joystick axis: push the stick right (X) or up (Y)
++      if (ctx.pressed && ((ctx.type == InputManager::JOYAXIS) || (EditIDToAnalogAxis(GetDlgCtrlID(hFocusedWnd)) < 0)))
+       {
+         SetNewMapping(hFocusedWnd, ctx.type, ctx.idx, ctx.subIdx);
+       }
+diff --git a/src/NuonEnvironment.cpp b/src/NuonEnvironment.cpp
+index e56ab43..8ac499a 100644
+--- a/src/NuonEnvironment.cpp
++++ b/src/NuonEnvironment.cpp
+@@ -738,12 +738,16 @@ do { \
+     CHECK_STR(str, "R", CTRLR_BITNUM_BUTTON_R);
+     CHECK_STR(str, "NUON", CTRLR_BITNUM_BUTTON_NUON);
+     CHECK_STR(str, "START", CTRLR_BITNUM_BUTTON_START);
++    // The analog stick axes take the two slots after the 16 button bits
++    CHECK_STR(str, "ANALOG_X", 16);
++    CHECK_STR(str, "ANALOG_Y", 17);
+   }
+ 
+   return false;
+ }
+ 
+ // Format is <CPAD_[UP,DOWN,LEFT,RIGHT]>|<DPAD_[UP,DOWN,LEFT,RIGHT]>|<A,B,L,R,NUON,START> = <JOYBUT,JOYAXIS,JOYPOV>_<idx>_<subIdx>
++// or <ANALOG_X,ANALOG_Y> = JOYAXIS_<idx>_<subIdx> (bitnum 16, 17)
+ bool NuonEnvironment::ParseJoyButtonConf(char buf[1025], unsigned int *bitnum, ControllerButtonMapping *mapping)
+ {
+   char tmpBuf[1025];
+@@ -907,6 +911,12 @@ bool NuonEnvironment::SaveConfigFile(const char* const fileName)
+     controller1Mapping[i].toString(mappingStr, _countof(mappingStr));
+     fprintf_s(configFile, "%s = %s\n", ctrlrStr, mappingStr);
+   }
++  for (unsigned int i = 0; i < _countof(controller1AnalogMapping); i++)
++  {
++    char mappingStr[ControllerButtonMapping::MAPPING_STRING_SIZE];
++    controller1AnalogMapping[i].toString(mappingStr, _countof(mappingStr));
++    fprintf_s(configFile, "%s = %s\n", i ? "ANALOG_Y" : "ANALOG_X", mappingStr);
++  }
+   fprintf_s(configFile, "\n");
+ 
+   fprintf_s(configFile, "[Controller1GUID]\n");
+@@ -1038,7 +1048,10 @@ bool NuonEnvironment::LoadConfigFile(const std::string& fileName)
+             if ((tokenType == ConfigTokenType::CONFIG_STRING) &&
+               ParseJoyButtonConf(line, &bitnum, &mapping))
+             {
+-              controller1Mapping[bitnum] = mapping;
++              if (bitnum < _countof(controller1Mapping))
++                controller1Mapping[bitnum] = mapping;
++              else
++                SetAnalogMapping(bitnum - (unsigned int)_countof(controller1Mapping), mapping);
+             }
+             else
+             {
+@@ -1092,6 +1105,15 @@ void NuonEnvironment::SetControllerButtonMapping(unsigned int ctrlrBitnum, const
+     controller1Mapping[ctrlrBitnum] = mapping;
+   }
+ }
++
++void NuonEnvironment::SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping)
++{
++  // Only joystick axes can drive the analog stick
++  if ((analogAxis < _countof(controller1AnalogMapping)) && (mapping.type == InputManager::JOYAXIS))
++  {
++    controller1AnalogMapping[analogAxis] = mapping;
++  }
++}
+ const GUID& NuonEnvironment::GetController1Joystick() const
+ {
+   return controller1Di8Dev;
+diff --git a/src/NuonEnvironment.h b/src/NuonEnvironment.h
+index 657e85b..2d86e9a 100644
+--- a/src/NuonEnvironment.h
++++ b/src/NuonEnvironment.h
+@@ -97,6 +97,8 @@ public:
+   {
+     for (size_t i = 0; i < _countof(controller1Mapping); i++)
+       controller1Mapping[i] = controllerDefaultMapping[i];
++    controller1AnalogMapping[0] = ControllerButtonMapping(InputManager::JOYAXIS, 0, 1); // X: the first axis, right = positive
++    controller1AnalogMapping[1] = ControllerButtonMapping(InputManager::JOYAXIS, 1, 0); // Y: the second axis, up (its minimum) = positive
+   }
+ 
+   void Init();
+@@ -198,6 +200,11 @@ public:
+   const ControllerButtonMapping& GetMappingForCTRLRBitnum(unsigned int bitnum) const;
+   const ControllerButtonMapping& GetDefaultMappingForCTRLRBitnum(unsigned int bitnum) const
+   { return controllerDefaultMapping[bitnum & 0xF]; }
++  // Analog stick axes (0 = X, 1 = Y). A JOYAXIS_<axis>_<end> mapping: <end> is the end of the
++  // joystick axis that gives positive values (1 = its maximum, 0 = its minimum); right and up are positive
++  void SetAnalogMapping(unsigned int analogAxis, const ControllerButtonMapping& mapping);
++  const ControllerButtonMapping& GetAnalogMapping(unsigned int analogAxis) const
++  { return controller1AnalogMapping[analogAxis & 1]; }
+ 
+   bool SaveConfigFile(const char* const filename);
+ 
+@@ -282,6 +289,7 @@ private:
+ 
+   ControllerButtonMapping controllerDefaultMapping[16]; // Indixed by CTRLR_BITNUM_* macros from joystick.h
+   ControllerButtonMapping controller1Mapping[16];       // dto.
++  ControllerButtonMapping controller1AnalogMapping[2];  // analog stick X, Y
+   GUID controller1Di8Dev;
+ 
+   // miniaudio backend (opaque pointer; full type lives in miniaudio.h, included only by NuonEnvironment.cpp and the impl TU)
