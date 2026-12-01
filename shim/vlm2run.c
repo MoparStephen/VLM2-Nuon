@@ -34,6 +34,11 @@
  * A AGC gain, S sample shift, V level shift) and sent to kprintf (Nuance's
  * Console panel, F5) and vlm2log.txt.  vlm2scale.txt is reloaded at start.
  *
+ * Render mode (make DEFAULTS="..."; default -DFULL_RES -DDUAL_MPE, DEFAULTS= for
+ * the N501's own 176x120 on one MPE):
+ *   FULL_RES (352x240 instead of 176x120)  NO_FB_MARGIN (no black rows around the buffers)
+ *   DUAL_MPE (render on MPE1 + MPE2)  HELPER=n (the second renderer MPE, default 1)
+ *
  * Build switches (make EXTRA="-D..."):
  *   START_EFFECT=n  HOLD (no auto-advance)  NO_AGC  SURVEY (3 s/effect + dumps)
  *   DUMP_FRAMES (+ disp*.raw with OSD)  DUMP_EVERY=n (20 frames n apart)  TRACE_BEAT  DEBUG_BUF  DEBUG_KNOBS
@@ -46,7 +51,7 @@
  *   WIN_MODE=0|1  SPEC_SHIFT=n  LOAD_VLM (NUON.VLM via the PE validator)
  *   NO_LIVE (don't request live audio from a patched Nuance)
  *   COPY_VIDEO (force the packed-copy display even on a patched Nuance)
- *   TEST_STICK=n (fixed stick X, for headless tests)
+ *   TEST_STICK=n / TEST_STICK_Y=n (fixed stick X / Y, for headless tests)
  */
 
 #include <string.h>
@@ -60,6 +65,7 @@
 #include <nuon/joystick.h>
 #include <nuon/audio.h>
 #include <nuon/mutil.h>
+#include <nuon/mpe.h>
 
 extern void kprintf(const char *fmt, ...);      /* BIOS vector 0x80000488 (librombios) */
 
@@ -106,18 +112,45 @@ typedef struct {
 #define SCREEN_W     360
 #define SCREEN_H     240
 #define FB_DMAFLAGS  0x002dc040          /* 360 wide, 32bpp YCrCb (same as PE) */
-#define FB_SIZE      (SCREEN_W * SCREEN_H * 4)
+#if defined(FULL_RES) && !defined(NO_FB_MARGIN)
+/* Black margin rows around each framebuffer at FULL_RES.  Some layers read outside
+ * the drawn area: overlay 1's smear (effects 24-31, source offset y + 2 pixels,
+ * unscaled) reads 2 rows below the frame.  At 176x120 that is the never-drawn black
+ * lower half of the 360x240 buffer, so the trails only climb upward from the bars.
+ * At 352x240 the frame fills the buffer, the buffers are back to back, and "below"
+ * was the next buffer's top: old frames leaked in at the bottom (effect 29 with
+ * the stick up).  16 rows below each buffer (one of which is also
+ * the next buffer's "above") and 16 before the first; 1440 x 256 bytes and the base
+ * stay 512-byte aligned, like the PE's 0x54600.  -DNO_FB_MARGIN for the old look. */
+#define FB_MARGIN    16
+#else
+#define FB_MARGIN    0
+#endif
+#define FB_ROWS      (SCREEN_H + FB_MARGIN)
+#define FB_SIZE      (SCREEN_W * FB_ROWS * 4)
 #define FB_COUNT     3
-#define FB_BASE      0x40100000          /* main bus DRAM                      */
+#define FB_AREA      0x40100000          /* main bus DRAM                      */
+#define FB_BASE      (FB_AREA + SCREEN_W * FB_MARGIN * 4)
 
 /* VLM-2 renders 176x120 into the top-left of each 360-wide buffer; the PE had
  * the VDG scale that area up.  Nuance uploads the main channel as a packed
  * src_width x src_height texture (it ignores the DMA-flags stride), so each
  * finished frame is copied into a packed 176-wide buffer that is displayed
  * scaled to full screen.  Two display buffers alternate to avoid tearing. */
+#ifdef FULL_RES
+/* -DFULL_RES: the PE's geometry routine 805d7f20 derives the render area as
+ * 352x240 / zoom; VLMInit and VLMTick pass zoom 0x20001 (2.0 -> 176x120).
+ * patch_pe() changes both to 0x10001 (1.0 -> 352x240).  The buffers are 360x240
+ * already and the overlays take all geometry from the bank header. */
+#define VLM_W        352
+#define VLM_H        240
+#define DISP_DMAFLAGS 0x002cc040         /* 352 wide (44 x 8), 32bpp YCrCb    */
+#define VLM_ZOOM     0x00010001
+#else
 #define VLM_W        176
 #define VLM_H        120
 #define DISP_DMAFLAGS 0x0016c040         /* 176 wide (22 x 8), 32bpp YCrCb    */
+#endif
 #define DISP_SIZE    (VLM_W * VLM_H * 4)
 #define DISP_BASE    (FB_BASE + FB_COUNT * FB_SIZE)
 #define LOCAL_SCRATCH 0x20100d30         /* same MPE3 dtram spot the PE used   */
@@ -209,11 +242,156 @@ static void hal_write(long src, long dst, long n)
     memcpy((void *)dst, (void *)src, n);
 }
 
+#ifdef DUAL_MPE
+#ifndef HELPER
+#define HELPER 1                         /* second renderer MPE (see below: not 0 in Nuance) */
+#endif
+static long dualPending;                 /* a renderer replied; frame done once both idle */
+/* an idle renderer kernel polls its packet flag at 203000a6..203000ae (in every
+ * overlay image: the kernel is the same 0x4dc bytes at the start of each) */
+static int renderer_idle(int mpe)
+{
+    unsigned long pc = (unsigned long)_MPEReadRegister(mpe, (void *)0x20500070);   /* pcexec */
+    return pc >= 0x203000a6UL && pc < 0x203000b2UL;
+}
+#endif
+
 /* replacement for PE IRAM routine 0x203009c8(target, packet, comminfo) */
 static void pe_comm_send(long target, long *packet, long info)
 {
+#ifdef DUAL_MPE
+    if (target == 2)                     /* the frame packet goes to both renderers */
+        _CommSendInfo(HELPER, (int)info, packet);
+#endif
     _CommSendInfo((int)target, (int)info, packet);
 }
+
+#ifdef DUAL_MPE
+/* -DDUAL_MPE: render on two MPEs, HELPER (default MPE1) and MPE2.
+ * The kernel splits the frame into 32-row bands when header +0x24 (number of MPEs,
+ * the third argument of the geometry routine 805d7f20) is 2: the band set is
+ * configa >> 9, i.e. 0 for MPE0/1 and 1 for MPE2/3.  Overlays 4, 6 and 10 clip
+ * to their bands.  The renderer was written for MPE0 + MPE2: overlays 2, 7, 8 and 9
+ * (gradient table, ray and figure lists, colour oscillators) return at once on MPE0
+ * (common routine 203005e6) and MPE0 replies 0xBAAA0000 instead of 0x0000BABE.
+ * MPE0 isn't free, though: on the N501 it runs the audio DSP (presumably why the PE
+ * passes 1), and in Nuance it is the media MPE running the mini-BIOS, which does the
+ * file I/O; MPERun on it sends the mini-BIOS a start packet (mpe_alloc.cpp).  Loading
+ * the kernel over it stopped the log and the renderer never started.  With MPE1,
+ * overlays 2, 7, 8 and 9 run on both renderers; both compute the same values.
+ * Three renderer bugs that a single band hides must be fixed for two MPEs:
+ * dual_patch_feedback (overlay 5), dual_patch_layers (overlay 1) and
+ * dual_patch_bandheight (overlays 4 and 10).
+ * VLMInit's MPEStop / MPELoad / MPERun calls on MPE2 are repeated for HELPER. */
+typedef long (*fn4)(long, long, long, long);
+static long dual_mpe_stop(long mpe)
+{
+    if (mpe == 2) ((fn1)0x80000340)(HELPER);
+    return ((fn1)0x80000340)(mpe);
+}
+static long dual_mpe_load(long mpe, long dest, long src, long size)
+{
+    if (mpe == 2) ((fn4)0x80000388)(HELPER, dest, src, size);
+    return ((fn4)0x80000388)(mpe, dest, src, size);
+}
+static long dual_mpe_run(long mpe, long entry)
+{
+    if (mpe == 2) ((fn2)0x80000348)(HELPER, entry);
+    return ((fn2)0x80000348)(mpe, entry);
+}
+
+/* The kernel's band loop hands each band to the overlays as (end << 16 | start)
+ * with an inclusive end row (start + height - 1, at 203001da), and the layer
+ * overlays clip that way (e.g. overlay 1 at 20300bc0), but the feedback overlay 5
+ * clips to an exclusive end: height = yend - y0 (20300792..203007aa), with
+ * yend = end << 16 (20300748).  With one MPE the only band is the whole frame, so
+ * the feedback never draws the bottom row (row 119 is black in the stock renderer
+ * too); with two every 32-row band loses its last row, which the feedback then
+ * smears into stripes.  The fix makes yend (end + 1) << 16, in the same space:
+ *   20300748  asl #-16,r31 (33f0)  ->  add #1,r31   (043f)
+ *   2030074e  nop          (8100)  ->  asl #-16,r31 (33f0)   (the ld_s's delay slot)
+ * applied to every overlay image that has overlay 5's code there (overlay 5 itself,
+ * and the sharp feedback copy, overlay 12, if the bank has it).  The load table at
+ * bank header +0x10 lists the images, 32 bytes each, code first, until an entry not
+ * loaded to 0x20300000.  Returns the number of images patched. */
+static int dual_patch_feedback(long blob)
+{
+    static const unsigned short sig[5] = { 0x33b0, 0x33f0, 0x95e1, 0xb240, 0x0000 };
+    unsigned char *b = (unsigned char *)blob;
+    unsigned long *lt = (unsigned long *)(b + *(unsigned long *)(b + 0x10));
+    int n = 0, i;
+    for (; lt[1] == 0x20300000UL; lt += 8) {
+        volatile unsigned short *op = (volatile unsigned short *)(b + lt[0] + 0x746);
+        if (lt[2] < 0x750) continue;
+        for (i = 0; i < 4 && op[i] == sig[i]; i++) ;
+        if (i < 4 || op[4] != 0x8100) continue;
+        op[1] = 0x043f;                  /* 20300748: add #1,r31 */
+        op[4] = 0x33f0;                  /* 2030074e: asl #-16,r31 */
+        n++;
+    }
+    return n;
+}
+
+/* Overlay 1's variant 3 (layer with a border, tag 0010.03xx, 22 effects) draws the
+ * border's four edges by rewriting record words 0 and 1 (the area, at 0x20100080/84)
+ * for each edge (203006a2..203006f8, via 20300704), and leaves the last edge there.
+ * The record is loaded once per frame and the handler runs once per band: harmless
+ * with one band, but with two MPEs bands 2-4 of each drew from the wrong area
+ * (alternating scanlines at the bottom of effects 7, 8, 24-30).  At 203006fc the
+ * original area is back in r4-r7 (pop v1), so the epilogue (pop v0,rz / nop /
+ * rts,nop at 203006fe) becomes a branch to a stub that writes words 0 and 1 back
+ * (the same instructions as 20300706..20300716) and then runs that epilogue.  The
+ * stub sits at 2030072a, in dead code after the unconditional lbra at 20300726
+ * (nothing branches into 2030072a..2030074f).  Returns the number patched. */
+static int dual_patch_layers(long blob)
+{
+    static const unsigned char epi[8]  = { 0xe1,0x40, 0x81,0x00, 0xf2,0x31, 0xe1,0x20 };
+    static const unsigned char dead[4] = { 0x08,0x81, 0x92,0x3f };
+    static const unsigned char bra[4]  = { 0x92,0x36, 0xb8,0x00 };  /* bra $2030072a,nop */
+    unsigned char *b = (unsigned char *)blob;
+    unsigned long *lt = (unsigned long *)(b + *(unsigned long *)(b + 0x10));
+    int n = 0;
+    for (; lt[1] == 0x20300000UL; lt += 8) {
+        unsigned char *img = b + lt[0];
+        if (lt[2] < 0x750 || memcmp(img + 0x6fe, epi, 8) || memcmp(img + 0x72a, dead, 4)
+            || img[0x706] != 0x98 || img[0x707] != 0xa0)
+            continue;
+        memcpy(img + 0x72a, img + 0x706, 0x14);     /* store words 0 and 1 */
+        memcpy(img + 0x73e, img + 0x6fe, 6);        /* pop v0,rz / nop / rts,nop */
+        memcpy(img + 0x6fe, bra, 4);
+        n++;
+    }
+    return n;
+}
+
+/* Overlays 4 and 10 (31.xx04: effects 100, 101, 112-121, 131, 139, 140; 31.xx0a:
+ * effects 0-23) clip their plots to the bands themselves, comparing 16.16 y
+ * coordinates with band start / end / stride computed from the band height at header
+ * +0x20 (203004ec in overlay 4, 203005f2 in overlay 10; plot test at 20300d82..).
+ * They take that height as 16.16, but the kernel's band loop and overlay 6 take it as
+ * whole rows.  The geometry routine writes 0x00770000 with one MPE (119.0 in 16.16;
+ * to the kernel just "more than the frame"), but plain 0x20 with two: 32 rows for the
+ * kernel, 1/2048 of a row for overlays 4 and 10, which then drew nothing (flat frames).
+ * The fix: their ld_s $20100020,r1 (9501 b240) becomes ld_w $20100022,r1 (9621 b140),
+ * which loads the low half 0x0020 into the high half: 0x00200000 = 32.0 in 16.16.
+ * Matched by the three loads that start the sequence (the kernel's third loads r3,
+ * these r27).  Returns the number of images patched. */
+static int dual_patch_bandheight(long blob)
+{
+    static const unsigned char seq[12] = { 0x95,0x01,0xb2,0x40, 0x94,0x62,0xb2,0x43, 0x95,0x3b,0xb2,0x40 };
+    static const unsigned char ldw[4]  = { 0x96,0x21,0xb1,0x40 };
+    unsigned char *b = (unsigned char *)blob;
+    unsigned long *lt = (unsigned long *)(b + *(unsigned long *)(b + 0x10));
+    unsigned long o;
+    int n = 0;
+    for (; lt[1] == 0x20300000UL; lt += 8) {
+        unsigned char *img = b + lt[0];
+        for (o = 0x4dc; o + 12 <= lt[2]; o += 2)
+            if (!memcmp(img + o, seq, 12)) { memcpy(img + o, ldw, 4); n++; break; }
+    }
+    return n;
+}
+#endif
 
 /* replacement for PE background housekeeping poll 0x805abfe0 (HAL/I2C/front
  * panel; never returns under Nuance's stub HAL) called from the VLM controller */
@@ -261,6 +439,19 @@ static void patch_pe(void)
     patch_mvs_imm(0x805d99fa, (unsigned long)pe_nop);
     /* PE printf -> rts,nop */
     *(volatile unsigned short *)0x805fb600 = 0xf231;
+#ifdef VLM_ZOOM
+    /* render zoom passed to the geometry routine 805d7f20 (see FULL_RES) */
+    patch_mvs_imm(0x805d8164, VLM_ZOOM);      /* VLMInit: mv_s #$00020001,r0 */
+    patch_mvs_imm(0x805d8c4e, VLM_ZOOM);      /* VLMTick: mv_s #$00020001,r0 */
+#endif
+#ifdef DUAL_MPE
+    /* number of rendering MPEs for 805d7f20: mv_s #1,r2 (dc41) -> mv_s #2,r2 (dc42) */
+    *(volatile unsigned short *)0x805d8182 = 0xdc42;   /* VLMInit */
+    *(volatile unsigned short *)0x805d8c62 = 0xdc42;   /* VLMTick */
+    patch_mvs_imm(0x805d8204, (unsigned long)dual_mpe_stop);   /* VLMInit: MPEStop */
+    patch_mvs_imm(0x805d8230, (unsigned long)dual_mpe_load);   /* VLMInit: MPELoad (x2) */
+    patch_mvs_imm(0x805d826c, (unsigned long)dual_mpe_run);    /* VLMInit: MPERun */
+#endif
 }
 
 /* ---- display ------------------------------------------------------------
@@ -271,12 +462,15 @@ static void patch_pe(void)
  * Copy mode (stock Nuance, which ignores the DMA-flags stride): each finished
  * 176x120 area is packed into DISP_BASE and the OSD is drawn into the copy. */
 #ifndef VLM_SRC_W
-#define VLM_SRC_W    176                  /* VLM draws 176x120; the PE showed 180 (4 black
-                                             columns, in TV overscan). -DVLM_SRC_W=180 for that */
+#define VLM_SRC_W    VLM_W                /* VLM draws 176x120; the PE showed 180 (4 black
+                                             columns, in TV overscan). -DVLM_SRC_W=180 for that
+                                             (360 with FULL_RES) */
 #endif
 #define OSD_W        184                  /* multiple of 8 for the DMA flags */
+#define OSD_H        120                  /* the OSD channel stays 176x120 at any render size */
+#define OSD_SRC_W    176
 #define OSD_DMAFLAGS 0x0017c040           /* 184 wide, 32bpp */
-#define OSD_SIZE     (OSD_W * VLM_H * 4)
+#define OSD_SIZE     (OSD_W * OSD_H * 4)
 #define OSD_BASE     DISP_BASE            /* the copy buffers are unused in direct mode */
 static int directVideo;
 /* ---- on-screen display (OSD) ------------------------------------------- */
@@ -874,9 +1068,11 @@ static void video_direct_setup(void)
     osdCh = mainCh;
     osdCh.dmaflags = OSD_DMAFLAGS;
     osdCh.base = (void *)OSD_BASE;
+    osdCh.src_width = OSD_SRC_W;
+    osdCh.src_height = OSD_H;
     _VidConfig(&disp, &mainCh, &osdCh, 0);
     logf("video: direct %dx%d of %d-wide buffers, OSD overlay %dx%d, display %dx%d\n",
-         VLM_SRC_W, VLM_H, SCREEN_W, OSD_W, VLM_H, disp.dispwidth, disp.dispheight);
+         VLM_SRC_W, VLM_H, SCREEN_W, OSD_SRC_W, OSD_H, disp.dispwidth, disp.dispheight);
 }
 
 static int autoHold;                             /* auto-advance paused */
@@ -937,6 +1133,9 @@ static void stick_update(unsigned long btn, unsigned long press)
     }
 #ifdef TEST_STICK
     x = TEST_STICK;                               /* headless test: fixed X deflection */
+#endif
+#ifdef TEST_STICK_Y
+    y = TEST_STICK_Y;                             /* headless test: fixed Y deflection */
 #endif
     if (both && y > 0x4b && beatClick != 1) {
         beatClick = 1;
@@ -1068,8 +1267,7 @@ int main(void)
 #endif
 
     /* video first, so status bars are visible */
-    for (i = 0; i < FB_COUNT; i++)
-        fill_fb(FB_BASE + i * FB_SIZE, BLACK, 0, SCREEN_H);
+    fill_fb(FB_AREA, BLACK, 0, FB_MARGIN + FB_COUNT * FB_ROWS);   /* buffers + margins */
     _VidSetup((void *)FB_BASE, FB_DMAFLAGS, SCREEN_W, SCREEN_H, 0);
     status(0, C_WHITE);
 
@@ -1093,6 +1291,14 @@ int main(void)
     env.audio    = (long)audioWin;
     env.timeUs   = pe_clock;
 
+#ifdef DUAL_MPE
+    {
+        int nf = dual_patch_feedback(env.blob), nl = dual_patch_layers(env.blob);
+        int nh = dual_patch_bandheight(env.blob);
+        logf("dual MPE: renderers on MPE%d + MPE2; band fixes: feedback %d, border layer %d, "
+             "band height %d\n", HELPER, nf, nl, nh);
+    }
+#endif
     PE_VLM_INIT((long)&env);            /* loads + starts renderer on MPE2 */
 #ifdef FIXED_GAIN
     PE_VLM_CHGPARAM(6, 0);
@@ -1114,8 +1320,7 @@ int main(void)
     live_init();                        /* also tells us if the host is patched */
     /* clear what the status bars left in the framebuffers, then switch the
      * display to the VLM view (direct, or the packed copy on stock Nuance) */
-    for (i = 0; i < FB_COUNT; i++)
-        fill_fb(FB_BASE + i * FB_SIZE, BLACK, 0, SCREEN_H);
+    fill_fb(FB_AREA, BLACK, 0, FB_MARGIN + FB_COUNT * FB_ROWS);   /* buffers + margins */
     if (directVideo)
         video_direct_setup();
     else {
@@ -1137,9 +1342,27 @@ int main(void)
 
         /* renderer replies: 0xBABE = frame done (word1 = frame number) */
         while (_CommRecvInfoQuery(&info, pkt) >= 0) {
+#ifdef DUAL_MPE
+            /* A renderer reply (MPE0 0xBAAA0000, MPE1/2 0x0000BABE) only means "check":
+             * the BIOS keeps one received packet and the next overwrites it, so when
+             * both renderers reply within one field the shim sees one reply.  The
+             * frame is done when both kernels are back in their idle loop. */
+            if (pkt[0] == 0xbabe || (unsigned long)pkt[0] == 0xbaaa0000UL) {
+                dualPending = 1;
+                continue;
+            }
+#endif
             fb = PE_VLM_TICK((long)pkt, _VidSync(0));
             if (fb > 0) { show_frame(fb); shown++; }
         }
+#ifdef DUAL_MPE
+        if (dualPending && renderer_idle(2) && renderer_idle(HELPER)) {
+            static long done[4] = { 0xbabe, 0, 0, 0 };   /* what VLMTick checks */
+            dualPending = 0;
+            fb = PE_VLM_TICK((long)done, _VidSync(0));
+            if (fb > 0) { show_frame(fb); shown++; }
+        }
+#endif
 
         if (aoutOn) {                   /* wait one field, servicing audio */
             do { aout_service(); field = _VidSync(0); } while (field == lastField && aoutOn);

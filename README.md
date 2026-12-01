@@ -5,11 +5,20 @@ Samsung DVD-N501 NUON DVD player, running on its own in the
 [Nuance](https://github.com/andkrau/NuanceResurrection) NUON emulator and following
 whatever your PC is playing.
 
-![The 152 built-in effects, 0–49](docs/survey_000-049.png)
+![The 152 built-in effects at 352x240, 0–49](docs/survey_dual_000-049.png)
 
 All 152 built-in effects render, beat detection (RAQ 1 / RAQ 2) locks to the music, and
 the analog stick and effect categories behave as on the player. This is a research
 project: it explores how the Jaguar VLM grew into VLM-2 on NUON.
+
+**New in 1.1: full resolution.** VLM-2 now renders at **352x240 on two MPEs**, where the
+N501 renders 176x120 on one. The renderer already had an unfinished two-MPE path. The
+runner switches it on and fixes the three band bugs it had, so all effects draw
+correctly. One 54 MHz MPE can't hold 20 fps at 352x240: about 2.2M instruction packets per frame
+against a 2.7M budget. That is why the player ran at half resolution, and why the work
+is now split across two MPEs. The details are in
+[technical-notes.md](docs/technical-notes.md#full-resolution-and-two-mpes-full_res-dual_mpe-the-default-build-since-v11);
+the stock look is one build switch away (below).
 
 ## Running it
 
@@ -67,6 +76,9 @@ cd shim
 gmake                                                          # vlm2app.cof, then vlm2run.cof
 ```
 
+`gmake` builds the 352x240 two-MPE runner (`-DFULL_RES -DDUAL_MPE`). `gmake DEFAULTS=`
+builds the N501's own 176x120 on one MPE; delete `vlm2run.o` when you switch.
+
 Run `shim\vlm2run.cof` in the patched Nuance. The build switches are listed at the top of
 `vlm2run.c` and in the technical notes. `tools/vlmdump.py` decodes the effect bank
 (`python -I tools/vlmdump.py > docs/effects.txt`). `tools/unpack.py` and
@@ -84,7 +96,7 @@ from the official Nuance release> -NuanceLicense <its License.txt>`.
 | `tools/` | COFF extract/unpack/merge, disassembly helpers, bank decoder, frame-dump viewers |
 | `overlays/` | source of the new renderer overlays (they build from your extracted bank) |
 | `nuance-patch/` | the Nuance changes as upstream PRs |
-| `docs/` | technical notes, Jaguar comparison, effect contact sheets |
+| `docs/` | technical notes, Jaguar comparison, effect contact sheets (`survey_dual_*` 352x240, `survey_*` stock 176x120) |
 
 ## Nuance
 

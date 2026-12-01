@@ -6,7 +6,8 @@ the Samsung DVD-N501 NUON DVD player, running on its own in the Nuance NUON
 emulator and reacting to whatever your PC is playing.
 
 All 152 built-in effects, beat detection (RAQ 1 / RAQ 2), the analog stick
-controls and the effect categories behave as on the player. The emulator in this
+controls and the effect categories behave as on the player. Version 1.1
+renders at 352x240 on two MPEs (the N501 itself renders 176x120 on one). The emulator in this
 package is a build of Nuance with a few fixes and a live-audio feed; see "Nuance"
 below.
 

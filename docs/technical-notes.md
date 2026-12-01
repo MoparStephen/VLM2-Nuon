@@ -27,6 +27,9 @@ Nuance.exe shim\vlm2run.cof
 (The release ZIP does the same without the SDK: `VLM2.bat` merges the PE into the
 prebuilt `vlm2app.cof` with `make_vlm2run.ps1`.)
 
+The default build renders 352x240 on MPE1 + MPE2; `gmake DEFAULTS=` gives the N501's own
+176x120 on MPE2 (see "Full resolution and two MPEs").
+
 - **Live audio:** run it in the patched Nuance instead,
   (the `Nuance.exe` in the release ZIP; `nuance-patch/` has the changes). VLM-2 then reacts to whatever the PC
   is playing (WASAPI loopback, typically 48 kHz). The shim's own audio output is off in
@@ -137,7 +140,7 @@ VLM-2 is not a separate program: it is a module of the DVD player app.
   +0x400 analysis output, +0x600 controller outputs (≈15 effect "knobs").
   Blob header +0x20..+0x47 is a runtime parameter area (frame geometry, DMA flags,
   +0x44 = second sample half).
-- **Render size** 176x120 in a 360-wide buffer, measured: columns 176+ and rows 120+
+- **Render size** (stock; 352x240 with `FULL_RES`, see "Full resolution and two MPEs") 176x120 in a 360-wide buffer, measured: columns 176+ and rows 120+
   stay black even in full-screen effects. The PE had the VDG show 180x120 of it,
   scaled 2x (DMA flags 0x002DC040 = 360 wide, pixel type 4 = 32bpp YCrCb).
   - **Patched Nuance** (`nuance-patch/`, host feature bit 0): the channel honours the
@@ -518,6 +521,115 @@ Extiva preset names map to our (0-based) effects:
 - **Stock Nuance still shows the old white/pastel look.** Only the patched build is accurate here.
 - **Effect 99** (Maxxed Out 08) was confirmed by the author live with music: the blocky near-white areas are gone. The headless runs can't show it, because the test WAV never fires its rays and it stays at its fade colour.
 - Nuance changes are now kept as separate upstream PRs: `nuance-patch/upstream/README.md`, regenerated with `tools/split_nuance_patch.py`.
+
+## Full resolution and two MPEs (`FULL_RES`, `DUAL_MPE`; the default build since v1.1)
+
+The release build renders at **352x240 on two MPEs (MPE1 + MPE2)**, where the N501 renders
+176x120 on MPE2 alone. Both are shim switches: `shim/Makefile` sets
+`DEFAULTS ?= -DFULL_RES -DDUAL_MPE`, and `gmake DEFAULTS=` builds the player's own
+176x120 single-MPE mode. Survey sheets of all effects in the new mode:
+`docs/survey_dual_*.png` (148 effects: 74, 76, 115 and 119 missed their dump window, so
+the later tiles run ahead of the file names).
+
+### Why the N501 renders 176x120
+- **It isn't a renderer limit.** The geometry routine `805d7f20(zoomX, zoomY, nMPE)`
+  derives the render area as 352x240 / zoom. It writes the bank header's runtime area:
+  - +0x20 the band height;
+  - +0x24 the number of rendering MPEs;
+  - +0x30 / +0x34 the x and y range;
+  - +0x3c the half-pixel factor;
+  - +0x40 the zoom in 8.8.
+
+  Every overlay reads its geometry from there.
+- VLMInit (805d8164) and VLMTick (805d8c4e, every frame) both pass zoom 0x20001 (about
+  2.0, so 176x120). With 0x10001 the area is 352x240.
+- Nothing else depends on the zoom:
+  - the framebuffers are already 360x240;
+  - effect records use a 360x240 half-pixel space;
+  - the overlays work in tiles and spans of 64 pixels or less.
+- **The reason was time.** A packet meter in Nuance counted MPE2's executed packets per
+  frame on effect 62 (feedback, object, rays):
+
+  | Render | MPE2 packets/frame avg / max | Budget for 20 fps at 54 MHz |
+  |---|---|---|
+  | 176x120 | 0.88M / 1.59M | 2.7M |
+  | 352x240 | 2.21M / 3.17M | 2.7M |
+
+  Packets are a lower bound on cycles, because stalls and DMA waits aren't counted. So
+  one MPE can't hold 20 fps at full resolution.
+
+### FULL_RES
+- The shim patches both zoom immediates to 0x10001 and resizes the display path to
+  352x240. The OSD channel stays 176x120, scaled.
+- **Black margins around the framebuffers.** Overlay 1's smear layer (effects 24–31)
+  reads each row 2 pixels below, unscaled (2030052e).
+  - At 176x120 that is the never-drawn black lower half of the 360x240 buffer, so the
+    trails only climb upward.
+  - At 352x240 the frame fills the buffer, and "below" was the next buffer's top. Old
+    frames then leaked up from the bottom (effect 29 with the stick up).
+  - The shim leaves 16 black rows below each buffer and 16 above the first:
+    1440 × 256 bytes per buffer, 512-byte aligned like the PE's.
+  - `-DNO_FB_MARGIN` restores the leaking look.
+
+### DUAL_MPE: the renderer's unfinished two-MPE path
+**What the code already supports.** The renderer was written to run on two MPEs; the
+PE just never enables it.
+- The geometry routine's third argument (header +0x24) is the number of rendering MPEs.
+  With 2, the band height is 32 rows, and the kernel's band loop (203001b6) gives each
+  MPE every other band.
+- The kernel picks its band set from `configa >> 9`: 0 on MPE0 and MPE1, 1 on MPE2 and
+  MPE3.
+- Overlays 4, 6 and 10 clip their drawing to the bands.
+- The intended partner was MPE0: overlays 2, 7, 8 and 9 return at once there (common
+  routine 203005e6). On the N501, though, MPE0 runs the audio DSP, which is presumably
+  why the PE passes 1.
+
+**What the shim does**
+- It patches the `mv_s #1,r2` at 805d8182 and 805d8c62 to `mv_s #2,r2`.
+- It redirects VLMInit's MPEStop, MPELoad and MPERun (805d8204, 805d8230, 805d826c), so
+  whatever is done to MPE2 is also done to the helper.
+- It sends each frame packet to both renderers.
+- **The helper is MPE1** (`-DHELPER=n`). MPE0 can't be used in Nuance: it is the media
+  MPE that runs the mini-BIOS and its file I/O, and `MPERun` on it sends the mini-BIOS a
+  start packet instead of jumping. On MPE1, overlays 2, 7, 8 and 9 run on both
+  renderers, which compute identical values.
+- **A frame is done when both kernels are back in their idle loop** (pcexec in
+  203000a6..203000b2, read with `_MPEReadRegister`). Replies only trigger that check:
+  the BIOS keeps a single received comm packet and the next one overwrites it, so two
+  replies in one field arrive as one.
+
+**Three band bugs.** A single band hides all three. The shim patches them in the bank in
+memory, and only under `DUAL_MPE`:
+1. **Overlay 5 (feedback) clips a band's end exclusively.** The kernel passes an
+   inclusive end (start + height − 1, at 203001da), so the feedback never draws a band's
+   last row.
+   - In the stock renderer that row is only the frame's bottom row, which is why row 119
+     is always black.
+   - With two MPEs, every 32-row band lost a row, and the feedback smeared it into
+     stripes.
+   - `dual_patch_feedback` makes yend (end + 1) << 16: 20300748 `asl #-16,r31` →
+     `add #1,r31`, and the `nop` at 2030074e → `asl #-16,r31`.
+2. **Overlay 1's border variant (`0010.03xx`, 22 effects) mutates its record.** It draws
+   four edges by rewriting record words 0 and 1, and leaves the last edge there.
+   - The record is loaded once per frame, but the handler runs once per band. So later
+     bands drew from the wrong area: scanlines at the bottom of effects 7, 8 and 24–30.
+   - `dual_patch_layers` branches the epilogue (203006fe) to a stub in dead code at
+     2030072a. The stub writes the original area back, then runs the epilogue.
+3. **Overlays 4 and 10 read the band height as 16.16.** The kernel and overlay 6 use
+   whole rows.
+   - With one MPE the geometry routine writes 0x00770000, which happens to work. With
+     two it writes 0x20: 1/2048 of a row to these overlays, so 24 effects drew nothing.
+   - `dual_patch_bandheight` turns their `ld_s $20100020,r1` into `ld_w $20100022,r1`,
+     which gives 0x00200000 = 32.0.
+
+**Cost** (packet meter, 352x240, budget 2.7M per frame at 20 fps)
+- Effect 62: MPE1 0.98M average, MPE2 1.34M. One MPE needed 2.21M.
+- Dual 352x240 is in the same load class as what Samsung shipped:
+  - mean of the per-effect averages: 1.39M per MPE, against 1.22M for the stock
+    176x120 on one MPE;
+  - worst peaks: 3.70M against 3.63M. The stock player is itself over budget on the
+    peaks of 13 effects.
+- Nuance doesn't count cycles, so it runs this at host speed.
 
 ## Open items
 
