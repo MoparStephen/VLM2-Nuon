@@ -29,10 +29,17 @@ the stock look is one build switch away (below).
 4. Double-click `VLM2.bat`.
 
 The first run builds `vlm2run.cof` from your BIOS (about a second); after that the bat
-just starts Nuance. The BIOS is **not included** and won't be provided: VLM-2 is part of
-the player's firmware (the Presentation Engine, © Samsung / VM Labs), and this
-repository and the ZIP contain none of it. `README.txt` in the ZIP has the controls and
-audio options.
+just starts Nuance. The BIOS is not included: VLM-2 is part of the player's firmware
+(the Presentation Engine, © Samsung / VM Labs), and this repository and the ZIP contain
+none of it. `README.txt` in the ZIP has the controls and audio options.
+
+**The public N501 firmware update.** Samsung's firmware update for the N501 has been
+freely available for years from [NUON-Dome](https://www.nuon-dome.com/n501firmware.html) (`nuon.zip`, a
+`NUON/NUON.CD` disc image, or `nuon51.zip`, an ISO). It carries a whole flash image, but
+a newer one: BIOS 1.3.52, while the v1.2 dump has 1.3.42 and PE v1.3.45. Its
+Presentation Engine is a different build (the VLM-2 code sits at other addresses), so
+the runner can't use it yet. The runner calls the PE at fixed v1.3.45 addresses. Support
+for the update's PE is an open item in the technical notes.
 
 ## How it works
 

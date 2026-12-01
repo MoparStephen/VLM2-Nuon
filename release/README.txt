@@ -18,7 +18,9 @@ What you need
 - Your own Samsung DVD-N501 BIOS dump (version 1.2, a 2 MB flash image usually
   named dvd-n501_xaa_ver1.2.nic11). It is NOT included: VLM-2 is part of the
   player's firmware (the Presentation Engine, (c) Samsung / VM Labs), and this
-  package contains none of it. Please don't ask for it.
+  package contains none of it.
+  Samsung's public N501 firmware update (https://www.nuon-dome.com/n501firmware.html)
+  is a newer version (BIOS 1.3.52) and doesn't work with this release yet.
 - Optional: a gamepad. An analog stick adds the stick controls.
 
 

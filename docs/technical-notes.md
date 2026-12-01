@@ -633,6 +633,21 @@ memory, and only under `DUAL_MPE`:
 
 ## Open items
 
+0. **The public firmware update** (https://www.nuon-dome.com/n501firmware.html: `nuon.zip` =
+   `NUON/NUON.CD`, `nuon51.zip` = the same as an ISO) is a NUON ROM disk (`NUONROM-DISK`;
+   files `nuon.n16` and `nuon.run`). The updater `nuon.run` carries a complete 2 MB flash
+   image at file offset 0x34048 of `NUON.CD`.
+   - It is BIOS 1.3.52; the v1.2 dump is 1.3.42, with PE v1.3.45.
+   - Its packed PE is at 0x60000 as usual: 43 sections, entry 0x805a0000. Unpacked
+     (`tools/repack.py`), it has MD5 fac107a4ce227b634ff92e332ee95ff8, not
+     480df604…, and is 1,240 bytes larger.
+   - Of its 29 loaded sections only one is identical. The `text` section grows from
+     431,736 to 432,888 bytes, and every shim patch site and the built-in bank
+     (0x80637a1c) hold different bytes.
+   - Supporting it means mapping every PE address the shim uses to the 1.3.52 build.
+     Whether its VLM-2 (bank, renderer, manager) differs beyond being moved is still
+     unchecked.
+
 1. **Exact sample format/scale** written by the player BIOS's audio driver (control
    block DMA'd to 0x8074FF00 in the BIOS area; the tap lives in the BIOS, not the PE).
    Current choice: 16-bit samples << 10 in longs, L then R, newest 128 per field
